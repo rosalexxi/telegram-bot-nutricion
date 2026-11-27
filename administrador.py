@@ -4,11 +4,11 @@ import io
 import re
 import pandas as pd
 import logging
-from telegram import Update
+from telegram import Update, LabeledPrice
 from telegram.ext import ContextTypes
 
 # Importamos las herramientas de tu archivo central (bot8a.py)
-from bot8a import _obtener_conexion_db, _asegurar_tabla_y_conectar, es_administrador
+from bot8a import _obtener_conexion_db, _asegurar_tabla_y_conectar, es_administrador, limpiar_cache_traducciones
 
 logger = logging.getLogger(__name__)
 
@@ -41,6 +41,7 @@ async def cmd_bloquear_usuario(update: Update, context: ContextTypes.DEFAULT_TYP
         cur.execute('UPDATE "Usuarios" SET "Estado" = %s WHERE "User ID" = %s', (nuevo_estado, target_id))
         afectados = cur.rowcount
         conn.commit()
+        limpiar_cache_traducciones()
         cur.close()
         conn.close()
 
@@ -331,6 +332,7 @@ async def cmd_armar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE):
             filas_insertadas += 1
 
         conn.commit()
+        limpiar_cache_traducciones()
         cur.close()
         conn.close()
 
@@ -415,6 +417,7 @@ async def cmd_subir(update: Update, context: ContextTypes.DEFAULT_TYPE):
             filas_insertadas += 1
 
         conn.commit()
+        limpiar_cache_traducciones()
         cur.close()
         conn.close()
 
@@ -496,3 +499,140 @@ async def cmd_descargar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # =========================================================================================================================================
 #              FINAL                             FUNCIONES ADMINISTRADOR                                  FINAL
 # ==========================================================================================================================================
+
+
+async def _usuario_existe_saldo(target_uid: str) -> bool:
+    conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+    try:
+        cur.execute(
+            'SELECT "User ID" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1',
+            (target_uid, f"{target_uid}.0")
+        )
+        return cur.fetchone() is not None
+    finally:
+        cur.close()
+        conn.close()
+
+
+async def _acreditar_saldo_directo(target_uid: str, monto: int) -> int:
+    conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+    try:
+        cur.execute(
+            'UPDATE "Usuarios" SET "saldo_estrellas" = COALESCE("saldo_estrellas", 0) + %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s RETURNING "saldo_estrellas"',
+            (int(monto), target_uid, f"{target_uid}.0")
+        )
+        row = cur.fetchone()
+        conn.commit()
+        return int(row[0]) if row and row[0] is not None else int(monto)
+    finally:
+        cur.close()
+        conn.close()
+
+
+async def _aplicar_monto_saldo(context: ContextTypes.DEFAULT_TYPE, msg_obj, target_uid: str, texto_monto: str):
+    limpio = texto_monto.strip().replace(" ", "")
+    es_credito_directo = limpio.startswith("+")
+    try:
+        valor = int(limpio)
+        if valor <= 0:
+            raise ValueError()
+    except ValueError:
+        await msg_obj.reply_text(
+            "⚠️ Ingresá un número entero mayor a 0 (ej: `100` para factura o `+100` para acreditar saldo directo).",
+            parse_mode="Markdown"
+        )
+        return False
+
+    if es_credito_directo:
+        nuevo_saldo = await _acreditar_saldo_directo(target_uid, valor)
+        await msg_obj.reply_text(
+            f"✅ Se acreditaron `+{valor}` estrellas de saldo a favor al usuario `{target_uid}`.\n💰 Saldo actual: `{nuevo_saldo}`.",
+            parse_mode="Markdown"
+        )
+        try:
+            await context.bot.send_message(
+                chat_id=int(target_uid),
+                text=f"⭐ Se acreditaron `+{valor}` estrellas de saldo a favor en tu cuenta.",
+                parse_mode="Markdown"
+            )
+        except Exception:
+            pass
+        return True
+
+    precios = [LabeledPrice(f"Factura ({valor} Estrellas)", valor)]
+    await context.bot.send_invoice(
+        chat_id=int(target_uid),
+        title=f"Factura ({valor} Estrellas)",
+        description=f"Solicitud de pago por {valor} estrellas.",
+        payload=f"pago_manual_{target_uid}",
+        provider_token="",
+        currency="XTR",
+        prices=precios,
+        start_parameter="saldo_manual"
+    )
+    await msg_obj.reply_text(
+        f"✅ Factura por `{valor}` estrellas enviada al usuario `{target_uid}`.",
+        parse_mode="Markdown"
+    )
+    return True
+
+
+async def cmd_saldo(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not es_administrador(update.effective_user.id):
+        return
+
+    if not context.args or not context.args[0].strip():
+        context.user_data["esperando_usuario_saldo"] = True
+        await update.message.reply_text("👤 Ingresá el número de usuario:")
+        return
+
+    target_uid = context.args[0].strip().split(".")[0]
+    try:
+        existe = await _usuario_existe_saldo(target_uid)
+    except Exception as e:
+        logger.error(f"Error verificando usuario en /saldo: {e}")
+        await update.message.reply_text(f"❌ Error al consultar usuario: `{e}`", parse_mode="Markdown")
+        return
+
+    if not existe:
+        await update.message.reply_text("⚠️ No está el número de usuario.")
+        return
+
+    if len(context.args) >= 2:
+        try:
+            await _aplicar_monto_saldo(context, update.message, target_uid, context.args[1])
+            return
+        except Exception as e:
+            logger.error(f"Error aplicando monto directo en /saldo: {e}")
+            await update.message.reply_text(f"❌ Error: `{e}`", parse_mode="Markdown")
+            return
+
+    context.user_data["esperando_estrellas_saldo_para"] = target_uid
+    await update.message.reply_text(
+        f"✅ Usuario `{target_uid}` encontrado. ¿Cuántas estrellas querés enviarle? (ej: `100` factura, `+100` saldo a favor)",
+        parse_mode="Markdown"
+    )
+
+
+async def procesar_paso_saldo(update: Update, context: ContextTypes.DEFAULT_TYPE) -> bool:
+    raw_text = (update.message.text or "").strip()
+
+    if context.user_data.get("esperando_usuario_saldo"):
+        context.user_data.pop("esperando_usuario_saldo", None)
+        context.args = [raw_text]
+        await cmd_saldo(update, context)
+        return True
+
+    target_uid = context.user_data.get("esperando_estrellas_saldo_para")
+    if not target_uid:
+        return False
+
+    try:
+        ok = await _aplicar_monto_saldo(context, update.message, target_uid, raw_text)
+        if ok:
+            context.user_data.pop("esperando_estrellas_saldo_para", None)
+    except Exception as e:
+        context.user_data.pop("esperando_estrellas_saldo_para", None)
+        logger.error(f"Error en procesar_paso_saldo para {target_uid}: {e}")
+        await update.message.reply_text(f"❌ Error: `{e}`", parse_mode="Markdown")
+    return True

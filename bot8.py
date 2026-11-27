@@ -18,7 +18,8 @@ from bot8a import (
     _sub_manejar_edicion_item,
     _sub_manejar_plantilla_comida,
     _sub_manejar_voz_actividad,
-    obtener_precio_plan_mensual
+    obtener_precio_plan_mensual,
+    _llamar_openrouter_sync
 )
 
 import web
@@ -26,6 +27,12 @@ import uuid
 import time
 
 from datetime import time as dt_time
+
+# ==============================================================================
+# ⚠️ PROVISORIO PARA PRUEBAS EN ESTE SERVIDOR — VOLVER A PRODUCCIÓN AL TERMINAR
+# PRODUCCIÓN: WEB_BASE_URL = "https://ianutribot.com"
+# ==============================================================================
+WEB_BASE_URL = "https://ianutribot.com"
 
 from administrador import *
 
@@ -48,7 +55,9 @@ from profesionales import (
     cmd_alertas_clinicas,     
     cmd_epicrisis_inicio,     
     callback_generar_epicrisis,
-    cmd_registrar_profesional
+    cmd_registrar_profesional,
+    cmd_baja_paciente,
+    callback_baja_paciente
 )
 
 from ayuda import (
@@ -160,72 +169,136 @@ async def cmd_ingesta_manual(update: Update, context: ContextTypes.DEFAULT_TYPE)
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
 
-    # Extraemos el texto limpio después del comando (/menu, /ingesta o /ing)
     raw_text = re.sub(r'^/(menu|ingesta|ing)\w*(@\w+)?', '', update.message.text, flags=re.IGNORECASE).strip()
 
-    txt_ayuda = (
-        "📝 **Ingreso Manual de Ingesta (Sin IA)**\n\n"
-        "Usá este comando para registrar comidas manualmente sin límite.\n"
-        "Formato exacto: `/menu [Descripción], [Peso en g], [Calorías], [Proteínas en g]`\n\n"
-        "Ejemplo: `/menu 2 Tostadas con mermelada, 100, 250, 5`\n\n"
-        "⚠️ _Nota: La descripción debe tener al menos 10 caracteres. Podés poner 0 en los valores numéricos si no los sabés._"
-    )
+    txt_ayuda = traducciones.get(
+        "06_bot_ing_manual_ayuda",
+        "📝 **Ingreso Manual de Ingesta (Sin IA — Modo Libre)**\n\n"
+        "Esta opción es 100% manual e ilimitada (ideal si usás el bot en modo gratuito y cargás tus propios valores; en los planes con IA el cálculo es automático).\n\n"
+        "📌 **Datos y orden obligatorio (separados por comas):**\n"
+        "1. **Descripción** _(obligatorio, mínimo 10 caracteres)_\n"
+        "2. **Peso en gramos** _(obligatorio, entre 1 y 3000 g)_\n"
+        "3. **Calorías** _(obligatorio, entre 0 y 2200 kcal)_\n"
+        "4. **Proteínas (g)** _(opcional)_\n"
+        "5. **Grasas (g)** _(opcional)_\n"
+        "6. **Carbohidratos (g)** _(opcional)_\n"
+        "7. **Fibras (g)** _(opcional)_\n\n"
+        "✍️ **Formato:**\n"
+        "`/menu Descripción, Peso, Calorías, Proteínas, Grasas, Carbos, Fibras`\n\n"
+        "💡 **Ejemplos:**\n"
+        "• **Solo obligatorios:**\n"
+        "`/menu 2 Tostadas con mermelada, 100, 250`\n"
+        "• **Agregando proteínas:**\n"
+        "`/menu Pechuga de pollo a la plancha, 200, 330, 62`\n"
+        "• **Completo:**\n"
+        "`/menu Pechuga con ensalada mixta, 300, 420, 40, 12, 18, 5`\n\n"
+        "⚠️ _Si querés cargar un dato opcional que está más adelante (por ejemplo Fibras) y saltear los anteriores, poné `0` o dejá el espacio vacío entre comas (ej: `, 0, 0, 0, 5`). Los valores no informados se guardan como `0`._"
+    ).replace('\\n', '\n')
 
     if not raw_text:
         await update.message.reply_text(txt_ayuda, parse_mode="Markdown")
         return
 
-    # Separar los datos ingresados por comas
     partes = [p.strip() for p in raw_text.split(',')]
-    
-    # Validación 1: Tienen que ser exactamente 4 partes
-    if len(partes) != 4:
-        await update.message.reply_text(f"⚠️ **Error de formato:** Faltan o sobran datos separados por coma.\n\n{txt_ayuda}", parse_mode="Markdown")
+
+    if not (3 <= len(partes) <= 7):
+        txt_err_cant = traducciones.get(
+            "06_bot_ing_manual_err_formato_cant",
+            "⚠️ **Error de formato:** Debés ingresar al menos 3 datos obligatorios (Descripción, Peso, Calorías) y hasta 7 como máximo."
+        ).replace('\\n', '\n')
+        await update.message.reply_text(
+            f"{txt_err_cant}\n\n{txt_ayuda}",
+            parse_mode="Markdown"
+        )
         return
 
     alimento = partes[0]
-    
-    # Validación 2: Descripción de al menos 10 caracteres
+
     if len(alimento) < 10:
-        await update.message.reply_text("⚠️ **Error:** La descripción de la comida debe tener al menos 10 caracteres para ser un registro válido.", parse_mode="Markdown")
+        txt_err_desc = traducciones.get(
+            "06_bot_ing_manual_err_desc_corta",
+            "⚠️ **Error:** La descripción de la comida debe tener al menos 10 caracteres para ser un registro válido."
+        ).replace('\\n', '\n')
+        await update.message.reply_text(txt_err_desc, parse_mode="Markdown")
         return
-    
-    # Validación 3: Que los últimos 3 campos sean números (pueden ser 0)
+
+    def _parse_num_opcional(idx):
+        if idx >= len(partes) or partes[idx] == "":
+            return 0.0
+        return float(partes[idx].replace(',', '.'))
+
     try:
+        if partes[1] == "" or partes[2] == "":
+            raise ValueError("Obligatorios vacíos")
         peso = float(partes[1].replace(',', '.'))
         calorias = float(partes[2].replace(',', '.'))
-        proteinas = float(partes[3].replace(',', '.'))
+        proteinas = _parse_num_opcional(3)
+        grasas = _parse_num_opcional(4)
+        carbohidratos = _parse_num_opcional(5)
+        fibras = _parse_num_opcional(6)
     except ValueError:
-        await update.message.reply_text("⚠️ **Error de formato:** Asegurate de usar números para el peso, calorías y proteínas.\nEjemplo: `/menu 2 Tostadas con mermelada, 100, 250, 5`", parse_mode="Markdown")
+        txt_err_num = traducciones.get(
+            "06_bot_ing_manual_err_numeros",
+            "⚠️ **Error de formato:** Peso y Calorías son obligatorios y todos los valores numéricos deben ser números válidos.\n"
+            "Ejemplo mínimo: `/menu 2 Tostadas con mermelada, 100, 250`"
+        ).replace('\\n', '\n')
+        await update.message.reply_text(txt_err_num, parse_mode="Markdown")
         return
-        
-    # Armamos el diccionario idéntico al que devuelve la IA
+
+    if not (1 <= peso <= 3000):
+        txt_err_peso = traducciones.get(
+            "06_bot_ing_manual_err_peso",
+            "⚠️ **Peso fuera de rango (`{peso:.0f} g`):** Ingresá un peso lógico entre `1` y `3000` gramos."
+        ).format(peso=peso).replace('\\n', '\n')
+        await update.message.reply_text(txt_err_peso, parse_mode="Markdown")
+        return
+
+    if not (0 <= calorias <= 2200):
+        txt_err_kcal = traducciones.get(
+            "06_bot_ing_manual_err_kcal",
+            "⚠️ **Calorías fuera de rango (`{calorias:.0f} kcal`):** Ingresá un valor lógico entre `0` y `2200` kcal por ingesta."
+        ).format(calorias=calorias).replace('\\n', '\n')
+        await update.message.reply_text(txt_err_kcal, parse_mode="Markdown")
+        return
+
+    macros_check = [
+        (traducciones.get("06_bot_macro_proteinas", "Proteínas"), proteinas),
+        (traducciones.get("06_bot_macro_grasas", "Grasas"), grasas),
+        (traducciones.get("06_bot_macro_carbohidratos", "Carbohidratos"), carbohidratos),
+        (traducciones.get("06_bot_macro_fibras", "Fibras"), fibras),
+    ]
+    for nombre_m, val_m in macros_check:
+        if not (0 <= val_m <= 300):
+            txt_err_m = traducciones.get(
+                "06_bot_ing_manual_err_macro",
+                "⚠️ **{nombre_m} fuera de rango (`{val_m:.1f} g`):** Los macronutrientes opcionales deben estar entre `0` y `300` gramos."
+            ).format(nombre_m=nombre_m, val_m=val_m).replace('\\n', '\n')
+            await update.message.reply_text(txt_err_m, parse_mode="Markdown")
+            return
+
     item_manual = {
         "alimento": alimento,
         "alimento_display": alimento,
-        "peso": max(0.0, peso),
-        "calorias": max(0.0, calorias),
-        "proteinas": max(0.0, proteinas),
-        "grasas": 0.0,
-        "carbohidratos": 0.0,
-        "fibras": 0.0,
+        "peso": peso,
+        "calorias": calorias,
+        "proteinas": proteinas,
+        "grasas": grasas,
+        "carbohidratos": carbohidratos,
+        "fibras": fibras,
         "fuente": "Manual"
     }
-    
-    # Obtenemos la fecha y el momento por defecto según la hora actual
+
     fecha_auto, momento_auto = obtener_momento_y_fecha_auto()
-    
-    # Inyectamos los datos en el contexto para que el menú los levante
     context.user_data['pending_items'] = [item_manual]
     context.user_data['pending_fecha'] = fecha_auto
     context.user_data['pending_momento'] = momento_auto
-    
-    msg_menu = await update.message.reply_text("⏳ Preparando menú de confirmación...")
+
+    txt_prep = traducciones.get("06_bot_ing_manual_preparando", "⏳ Preparando menú de confirmación...")
+    msg_menu = await update.message.reply_text(txt_prep)
     context.user_data['last_menu_msg_id'] = msg_menu.message_id
-    
-    # Disparamos la pantalla interactiva
+
     await render_confirmation_screen(msg_menu, context)
-        
+
 def consultar_codigo_barras(barcode: str, txt_desconocido="Producto desconocido") -> dict | bool:
     url = f"https://world.openfoodfacts.org/api/v2/product/{barcode.strip()}.json"
     headers = {"User-Agent": "BotNutricionTelegram/1.0 (contacto@tudominio.com)"}
@@ -307,7 +380,7 @@ async def cmd_comidas(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
     
-    comidas = obtener_comidas_usuario(user_id)
+    comidas = await asyncio.to_thread(obtener_comidas_usuario, user_id)
     
     if not comidas:
         msg_no_comidas = traducciones.get("07_bot_no_comidas_precargadas", "📋 No tenés comidas predeterminadas registradas en tu lista.")
@@ -449,7 +522,7 @@ async def cmd_cargar_receta(update: Update, context: ContextTypes.DEFAULT_TYPE):
     })
     
     # 3. Armar el link con el token en lugar del user_id
-    web_app_url = f"https://ianutribot.com/?token={token_seguro}#calculadora"
+    web_app_url = f"{WEB_BASE_URL}/?token={token_seguro}#calculadora"
     
     btn_text = traducciones.get("07_bot_btn_crear_receta", "🍳 Abrir Creador de Recetas")
     keyboard = InlineKeyboardMarkup([
@@ -486,9 +559,9 @@ def detectar_y_leer_codigo_barras_ia(base64_image: str) -> str:
     # Modelos de Groq con capacidad de Visión (leen imágenes)
 
     modelos_groq = [
-        "qwen/qwen3.8-27b",
-        "openai/gpt-oss-120b",
-        "openai/gpt-oss-20b"
+        GROQ_MODELO_VISION,
+        GROQ_MODELO_1,
+        GROQ_MODELO_3
     ]
 
     for modelo in modelos_groq:
@@ -538,6 +611,16 @@ async def procesar_codigo_ingresado(message_obj, context, barcode_text: str):
     
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
+
+    codigo_limpio = re.sub(r'\s+', '', str(barcode_text or ''))
+    if not codigo_limpio.isdigit() or len(codigo_limpio) < 4:
+        txt_barra_inv = traducciones.get(
+            "06_bot_barra_invalida",
+            "⚠️ **Código de barras inválido:** Ingresá únicamente los números del código (mínimo 4 dígitos).\nEjemplo: `/barra 7790895000997`"
+        ).replace('\\n', '\n')
+        await message_obj.reply_text(txt_barra_inv, parse_mode="Markdown")
+        return
+    barcode_text = codigo_limpio
     
     msg_analizando = traducciones.get("07_bot_analizando_barra", "🔍 Analizando código de barras y verificando producto...")
     msg_espera = await message_obj.reply_text(msg_analizando)
@@ -643,7 +726,7 @@ async def cmd_borrar_comida(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         return
 
-    comidas = obtener_comidas_usuario(user_id)
+    comidas = await asyncio.to_thread(obtener_comidas_usuario, user_id)
     
     if not comidas:
         msg_no_reg = traducciones.get("07_bot_no_comidas_borrar", "📋 No hay comidas predeterminadas registradas para eliminar.")
@@ -685,11 +768,8 @@ async def cmd_eliminar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ])
     
     msg_txt = traducciones.get("07_bot_titulo_eliminar_ingestas", "🗑️ **Eliminación de Ingestas / Actividades:**\nSeleccioná el día que querés revisar:").replace('\\n', '\n')
-    await update.message.reply_text(
-        msg_txt, 
-        reply_markup=keyboard, 
-        parse_mode="Markdown"
-    )
+    m_env = await update.message.reply_text(msg_txt, reply_markup=keyboard, parse_mode="Markdown")
+    context.user_data['last_menu_msg_id'] = m_env.message_id
 
 async def mostrar_selector_momento_eliminar(query_or_msg, context):
     user_id = query_or_msg.from_user.id if hasattr(query_or_msg, 'from_user') else query_or_msg.message.chat_id
@@ -723,7 +803,7 @@ async def render_pantalla_items_eliminar(query, user_id, context):
     fecha = context.user_data.get('del_fecha', obtener_ahora_arg().strftime("%Y-%m-%d"))
     momento = context.user_data.get('del_momento', 'Desayuno')
 
-    df = obtener_datos_usuario(user_id)
+    df = await asyncio.to_thread(obtener_datos_usuario, user_id)
     if df.empty or 'Fecha' not in df.columns or 'Momento' not in df.columns:
         items_momento = []
     else:
@@ -775,8 +855,9 @@ async def render_pantalla_items_eliminar(query, user_id, context):
 @requiere_registro
 async def manejar_callback_eliminacion(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
     data = query.data
+    if not data.startswith("del_reg_"):
+        await query.answer()
     user_id = query.from_user.id
     
     lang = obtener_idioma_usuario(user_id) or 'es'
@@ -852,11 +933,13 @@ async def cmd_actividad(update: Update, context: ContextTypes.DEFAULT_TYPE):
             label_mes_actual = ahora.strftime("%m/%Y")
             label_mes_anterior = (ahora.replace(day=1) - timedelta(days=1)).strftime("%m/%Y")
 
+            btn_otros = traducciones.get("06_bot_act_btn_otros_meses", "🔄 📅 Otros meses")
+            btn_menu_act = traducciones.get("06_bot_act_btn_menu_actividad", "🔙 Menú Actividad")
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton(f"📅 {label_mes_actual}", callback_data=f"act_res_mes_{mes_actual_iso}")],
                 [InlineKeyboardButton(f"📆 {label_mes_anterior}", callback_data=f"act_res_mes_{mes_anterior_iso}")],
-                [InlineKeyboardButton("🔄 📅 Otros meses", callback_data="act_res_menu_otros")],
-                [InlineKeyboardButton("🔙 Menú Actividad", callback_data="act_menu_principal")]
+                [InlineKeyboardButton(btn_otros, callback_data="act_res_menu_otros")],
+                [InlineKeyboardButton(btn_menu_act, callback_data="act_menu_principal")]
             ])
             txt_tit = traducciones.get(
                 "07_bot_act_resumen_titulo", 
@@ -886,7 +969,8 @@ async def cmd_actividad(update: Update, context: ContextTypes.DEFAULT_TYPE):
         "🏃 **Módulo de Actividad Física**\n\nSeleccioná qué deseás realizar:"
     ).replace('\\n', '\n')
 
-    await update.message.reply_text(txt_menu, reply_markup=keyboard, parse_mode="Markdown")
+    m_env = await update.message.reply_text(txt_menu, reply_markup=keyboard, parse_mode="Markdown")
+    context.user_data['last_menu_msg_id'] = m_env.message_id
     
 async def _sub_manejar_actividad_manual_pasos(update: Update, context: ContextTypes.DEFAULT_TYPE, raw_text: str, chat_id: int):
     user_id = update.effective_user.id
@@ -894,8 +978,9 @@ async def _sub_manejar_actividad_manual_pasos(update: Update, context: ContextTy
     traducciones = obtener_traducciones_db(lang) or {}
     step = context.user_data.get('act_manual_step')
 
+    btn_anular = traducciones.get("06_bot_act_btn_anular", "❌ Anular")
     keyboard_cancel = InlineKeyboardMarkup([
-        [InlineKeyboardButton("❌ Anular", callback_data="act_manual_cancelar")]
+        [InlineKeyboardButton(btn_anular, callback_data="act_manual_cancelar")]
     ])
 
     # Borramos el mensaje anterior de solicitud y el del usuario para mantener limpia la pantalla
@@ -909,7 +994,7 @@ async def _sub_manejar_actividad_manual_pasos(update: Update, context: ContextTy
     if step == 'minutos':
         try:
             minutos = int(float(raw_text.replace(',', '.')))
-            if not (1 <= minutos <= 600):
+            if not (15 <= minutos <= 600):
                 raise ValueError()
             context.user_data['act_manual_data']['minutos'] = minutos
             context.user_data['act_manual_step'] = 'calorias'
@@ -921,14 +1006,14 @@ async def _sub_manejar_actividad_manual_pasos(update: Update, context: ContextTy
             msg = await context.bot.send_message(chat_id=chat_id, text=txt_paso2, reply_markup=keyboard_cancel, parse_mode="Markdown")
             context.user_data['msg_act_manual_id'] = msg.message_id
         except ValueError:
-            txt_err = traducciones.get("07_bot_act_err_min", "⚠️ Ingresá una cantidad de minutos válida entre 1 y 600 (ej: `45`):")
+            txt_err = traducciones.get("07_bot_act_err_min", "⚠️ Ingresá una cantidad de minutos válida entre 15 y 600 (ej: `45`):")
             msg = await context.bot.send_message(chat_id=chat_id, text=txt_err, reply_markup=keyboard_cancel, parse_mode="Markdown")
             context.user_data['msg_act_manual_id'] = msg.message_id
 
     elif step == 'calorias':
         try:
             calorias = abs(float(raw_text.replace(',', '.')))
-            if not (1 <= calorias <= 1000):
+            if not (100 <= calorias <= 1000):
                 raise ValueError()
             context.user_data['act_manual_data']['calorias'] = calorias
             context.user_data['act_manual_step'] = 'descripcion'
@@ -941,14 +1026,14 @@ async def _sub_manejar_actividad_manual_pasos(update: Update, context: ContextTy
             msg = await context.bot.send_message(chat_id=chat_id, text=txt_paso3, reply_markup=keyboard_cancel, parse_mode="Markdown")
             context.user_data['msg_act_manual_id'] = msg.message_id
         except ValueError:
-            txt_err = traducciones.get("07_bot_act_err_kcal", "⚠️ Ingresá un valor de calorías válido entre 1 y 1000 (ej: `250`):")
+            txt_err = traducciones.get("07_bot_act_err_kcal", "⚠️ Ingresá un valor de calorías válido entre 100 y 1000 (ej: `250`):")
             msg = await context.bot.send_message(chat_id=chat_id, text=txt_err, reply_markup=keyboard_cancel, parse_mode="Markdown")
             context.user_data['msg_act_manual_id'] = msg.message_id
 
     elif step == 'descripcion':
         desc = raw_text.strip()
         if not desc:
-            desc = "Actividad física"
+            desc = traducciones.get("06_bot_act_desc_default", "Actividad física")
         datos = context.user_data.pop('act_manual_data', {})
         context.user_data.pop('act_manual_step', None)
 
@@ -972,7 +1057,8 @@ async def _sub_manejar_actividad_manual_pasos(update: Update, context: ContextTy
         context.user_data['pending_fecha'] = fecha_hoy
         context.user_data['pending_momento'] = "Actividad"
 
-        msg_menu = await context.bot.send_message(chat_id=chat_id, text="⏳ Preparando confirmación...")
+        txt_prep_act = traducciones.get("06_bot_act_preparando_confirm", "⏳ Preparando confirmación...")
+        msg_menu = await context.bot.send_message(chat_id=chat_id, text=txt_prep_act)
         context.user_data['last_menu_msg_id'] = msg_menu.message_id
         await render_confirmation_screen(msg_menu, context)
 
@@ -988,20 +1074,29 @@ def generar_pdf_actividad_bytes(mes_str, df_act, user_id):
     body_style = ParagraphStyle('Body', parent=styles['Normal'], fontSize=9, leading=12, textColor=colors.HexColor('#1E293B'))
     header_style = ParagraphStyle('HeaderStyle', parent=styles['Normal'], fontSize=9, leading=11, textColor=colors.white, fontName='Helvetica-Bold', alignment=1)
 
+    t_titulo = traducciones.get("06_PDF_act_titulo", "Reporte Mensual de Actividad Física - {mes_str}").format(mes_str=mes_str)
+    t_usr = traducciones.get("06_PDF_act_usuario_id", "<b>Usuario Telegram ID:</b> {user_id}").format(user_id=user_id)
+
     story = [
-        Paragraph(f"<b>Reporte Mensual de Actividad Física - {mes_str}</b>", title_style),
-        Paragraph(f"<b>Usuario Telegram ID:</b> {user_id}", body_style),
+        Paragraph(f"<b>{t_titulo}</b>", title_style),
+        Paragraph(t_usr, body_style),
         HRFlowable(width="100%", thickness=1, color=colors.HexColor('#2563EB'), spaceAfter=10)
     ]
 
     if df_act is None or df_act.empty:
-        story.append(Paragraph("No hay actividades registradas en este período.", body_style))
+        msg_vacio = traducciones.get("06_PDF_act_sin_reg", "No hay actividades registradas en este período.")
+        story.append(Paragraph(msg_vacio, body_style))
     else:
+        th_fecha = traducciones.get("06_PDF_act_th_fecha", "Fecha")
+        th_min = traducciones.get("06_PDF_act_th_minutos", "Minutos")
+        th_det = traducciones.get("06_PDF_act_th_detalle", "Actividad / Detalle")
+        th_kcal = traducciones.get("06_PDF_act_th_kcal", "Kcal Quemadas")
+
         table_data = [[
-            Paragraph("Fecha", header_style),
-            Paragraph("Minutos", header_style),
-            Paragraph("Actividad / Detalle", header_style),
-            Paragraph("Kcal Quemadas", header_style)
+            Paragraph(th_fecha, header_style),
+            Paragraph(th_min, header_style),
+            Paragraph(th_det, header_style),
+            Paragraph(th_kcal, header_style)
         ]]
 
         tot_min = 0
@@ -1038,9 +1133,22 @@ def generar_pdf_actividad_bytes(mes_str, df_act, user_id):
         story.append(Spacer(1, 12))
 
         dias_activos = df_act['Fecha'].nunique() or 1
-        story.append(Paragraph(f"• <b>Sesiones registradas:</b> {len(df_act)} sesiones ({dias_activos} días activos)", body_style))
-        story.append(Paragraph(f"• <b>Tiempo total acumulado:</b> {tot_min} min (Promedio: {tot_min/dias_activos:.0f} min/día activo)", body_style))
-        story.append(Paragraph(f"• <b>Total calorías quemadas:</b> {tot_kcal:.0f} kcal (Promedio: {tot_kcal/dias_activos:.0f} kcal/día activo)", body_style))
+        t_sesiones = traducciones.get(
+            "06_PDF_act_tot_sesiones",
+            "• <b>Sesiones registradas:</b> {sesiones} sesiones ({dias_activos} días activos)"
+        ).format(sesiones=len(df_act), dias_activos=dias_activos)
+        t_tiempo = traducciones.get(
+            "06_PDF_act_tot_tiempo",
+            "• <b>Tiempo total acumulado:</b> {tot_min} min (Promedio: {prom_min:.0f} min/día activo)"
+        ).format(tot_min=tot_min, prom_min=tot_min / dias_activos)
+        t_kcal = traducciones.get(
+            "06_PDF_act_tot_kcal",
+            "• <b>Total calorías quemadas:</b> {tot_kcal:.0f} kcal (Promedio: {prom_kcal:.0f} kcal/día activo)"
+        ).format(tot_kcal=tot_kcal, prom_kcal=tot_kcal / dias_activos)
+
+        story.append(Paragraph(t_sesiones, body_style))
+        story.append(Paragraph(t_tiempo, body_style))
+        story.append(Paragraph(t_kcal, body_style))
 
     doc.build(story)
     buffer.seek(0)
@@ -1091,8 +1199,9 @@ async def mostrar_resumen_actividad_mes(update: Update, context: ContextTypes.DE
             context.user_data['act_manual_step'] = 'minutos'
             context.user_data['act_manual_data'] = {}
 
+            btn_anular = traducciones.get("06_bot_act_btn_anular", "❌ Anular")
             keyboard = InlineKeyboardMarkup([
-                [InlineKeyboardButton("❌ Anular", callback_data="act_manual_cancelar")]
+                [InlineKeyboardButton(btn_anular, callback_data="act_manual_cancelar")]
             ])
             txt_paso1 = traducciones.get(
                 "07_bot_act_paso1_min", 
@@ -1105,21 +1214,26 @@ async def mostrar_resumen_actividad_mes(update: Update, context: ContextTypes.DE
         if data == "act_res_menu_otros":
             botones = []
             primer_dia = ahora.replace(day=1)
+            btn_per_tpl = traducciones.get("06_bot_act_btn_periodo", "🗓️ Período {m_iter}")
             for i in range(1, 7):
                 m_iter = (primer_dia - pd.DateOffset(months=i)).strftime("%Y-%m")
-                botones.append([InlineKeyboardButton(f"🗓️ Período {m_iter}", callback_data=f"act_res_mes_{m_iter}")])
-            botones.append([InlineKeyboardButton("🔙 Volver", callback_data="act_res_volver")])
-            await query.edit_message_text("🗓️ **Seleccioná el mes de actividad que querés consultar:**", reply_markup=InlineKeyboardMarkup(botones), parse_mode="Markdown")
+                botones.append([InlineKeyboardButton(btn_per_tpl.format(m_iter=m_iter), callback_data=f"act_res_mes_{m_iter}")])
+            btn_volver = traducciones.get("06_bot_act_btn_volver", "🔙 Volver")
+            botones.append([InlineKeyboardButton(btn_volver, callback_data="act_res_volver")])
+            txt_sel_mes = traducciones.get("06_bot_act_sel_mes", "🗓️ **Seleccioná el mes de actividad que querés consultar:**")
+            await query.edit_message_text(txt_sel_mes, reply_markup=InlineKeyboardMarkup(botones), parse_mode="Markdown")
             return
 
         if data == "act_res_volver":
             mes_actual_iso = ahora.strftime("%Y-%m")
             mes_anterior_iso = (ahora.replace(day=1) - timedelta(days=1)).strftime("%Y-%m")
+            btn_otros = traducciones.get("06_bot_act_btn_otros_meses", "🔄 📅 Otros meses")
+            btn_menu_act = traducciones.get("06_bot_act_btn_menu_actividad", "🔙 Menú Actividad")
             keyboard = InlineKeyboardMarkup([
                 [InlineKeyboardButton(f"📅 {ahora.strftime('%m/%Y')}", callback_data=f"act_res_mes_{mes_actual_iso}")],
                 [InlineKeyboardButton(f"📆 {(ahora.replace(day=1) - timedelta(days=1)).strftime('%m/%Y')}", callback_data=f"act_res_mes_{mes_anterior_iso}")],
-                [InlineKeyboardButton("🔄 📅 Otros meses", callback_data="act_res_menu_otros")],
-                [InlineKeyboardButton("🔙 Menú Actividad", callback_data="act_menu_principal")]
+                [InlineKeyboardButton(btn_otros, callback_data="act_res_menu_otros")],
+                [InlineKeyboardButton(btn_menu_act, callback_data="act_menu_principal")]
             ])
             txt_tit = traducciones.get(
                 "07_bot_act_resumen_titulo", 
@@ -1130,18 +1244,19 @@ async def mostrar_resumen_actividad_mes(update: Update, context: ContextTypes.DE
 
         if data.startswith("descargar_pdf_act_"):
             mes_pdf = data.replace("descargar_pdf_act_", "")
-            df_u = obtener_datos_usuario(user_id)
+            df_u = await asyncio.to_thread(obtener_datos_usuario, user_id)
             if not df_u.empty and 'Fecha' in df_u.columns:
                 df_m = df_u[df_u['Fecha'].astype(str).str.startswith(mes_pdf)].copy()
                 df_act = df_m[(df_m['Calorias'] < 0) | (df_m['Momento'].astype(str).str.lower().isin(['actividad', 'actividad física', 'ejercicio']))].copy()
             else:
                 df_act = pd.DataFrame()
             pdf_buf = await asyncio.to_thread(generar_pdf_actividad_bytes, mes_pdf, df_act, user_id)
+            cap_act = traducciones.get("06_bot_act_pdf_caption", "🏃 Reporte de Actividad Física - **{mes_pdf}**").format(mes_pdf=mes_pdf)
             await context.bot.send_document(
                 chat_id=query.message.chat_id,
                 document=pdf_buf,
                 filename=f"Actividad_{mes_pdf}.pdf",
-                caption=f"🏃 Reporte de Actividad Física - **{mes_pdf}**",
+                caption=cap_act,
                 parse_mode="Markdown"
             )
             return
@@ -1150,7 +1265,7 @@ async def mostrar_resumen_actividad_mes(update: Update, context: ContextTypes.DE
     else:
         mes_str = mes_override or ahora.strftime("%Y-%m")
 
-    df_datos = obtener_datos_usuario(user_id)
+    df_datos = await asyncio.to_thread(obtener_datos_usuario, user_id)
     if not df_datos.empty and 'Fecha' in df_datos.columns:
         df_mes = df_datos[df_datos['Fecha'].astype(str).str.startswith(mes_str)].copy()
         df_act = df_mes[
@@ -1161,8 +1276,12 @@ async def mostrar_resumen_actividad_mes(update: Update, context: ContextTypes.DE
         df_act = pd.DataFrame()
 
     if df_act.empty:
-        msg_vacio = f"⚠️ No tenés actividades físicas registradas en el período `{mes_str}`."
-        keyboard_vacio = InlineKeyboardMarkup([[InlineKeyboardButton("🔙 Volver", callback_data="act_res_volver")]])
+        msg_vacio = traducciones.get(
+            "06_bot_act_sin_reg_mes",
+            "⚠️ No tenés actividades físicas registradas en el período `{mes_str}`."
+        ).format(mes_str=mes_str)
+        btn_volver = traducciones.get("06_bot_act_btn_volver", "🔙 Volver")
+        keyboard_vacio = InlineKeyboardMarkup([[InlineKeyboardButton(btn_volver, callback_data="act_res_volver")]])
         if query:
             await query.edit_message_text(msg_vacio, reply_markup=keyboard_vacio, parse_mode="Markdown")
         else:
@@ -1183,34 +1302,35 @@ async def mostrar_resumen_actividad_mes(update: Update, context: ContextTypes.DE
     else:
         dias_divisor = calendar.monthrange(int(año_str), int(mes_num_str))[1]
 
-    detalle_lineas = []
     for _, row in df_act.sort_values('Fecha').iterrows():
-        f_dia = str(row.get('Fecha', ''))[-5:]  # MM-DD
         alim = str(row.get('Alimento', '')).strip()
-        kcal = abs(float(row.get('Calorias', 0) or 0))
         m_min = re.match(r'^(\d+)', alim)
         if m_min:
             tot_minutos += int(m_min.group(1))
-        detalle_lineas.append(f"• `{f_dia}`: {alim} (`-{kcal:.0f} kcal`)")
 
     promedio_act_min = tot_minutos / dias_divisor
     promedio_act_kcal = tot_kcal / dias_divisor
 
-    listado_str = "\n".join(detalle_lineas[:25])
-    if len(detalle_lineas) > 25:
-        listado_str += f"\n• _...y {len(detalle_lineas) - 25} registros más (ver PDF completo)._"
+    txt_resumen = traducciones.get(
+        "06_bot_act_resumen_cuerpo",
+        "🏃 **Resumen de Actividad Física ({mes_str})**\n\n"
+        "• 🗓️ **Días activos:** `{dias_activos}` (Total: {sesiones} sesiones)\n"
+        "• ⏱️ **Tiempo promedio:** `{promedio_act_min:.0f} min/día`\n"
+        "• 🔥 **Gasto promedio:** `{promedio_act_kcal:.0f} kcal/día`\n\n"
+        "📄 _El detalle día por día se encuentra disponible en el PDF de abajo._"
+    ).format(
+        mes_str=mes_str,
+        dias_activos=dias_activos,
+        sesiones=sesiones,
+        promedio_act_min=promedio_act_min,
+        promedio_act_kcal=promedio_act_kcal
+    ).replace('\\n', '\n')
 
-    txt_resumen = (
-        f"🏃 **Resumen de Actividad Física ({mes_str})**\n\n"
-        f"• 🗓️ **Días activos:** `{dias_activos}` (Total: {sesiones} sesiones)\n"
-        f"• ⏱️ **Tiempo promedio:** `{promedio_act_min:.0f} min/día`\n"
-        f"• 🔥 **Gasto promedio:** `{promedio_act_kcal:.0f} kcal/día`\n\n"
-        f"📋 **Detalle del período:**\n{listado_str}"
-    )
-
+    btn_pdf_act = traducciones.get("06_bot_act_btn_descargar_pdf", "📄 Descargar PDF de Actividades")
+    btn_volver_meses = traducciones.get("06_bot_act_btn_volver_meses", "🔙 Volver a Meses")
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton("📄 Descargar PDF de Actividades", callback_data=f"descargar_pdf_act_{mes_str}")],
-        [InlineKeyboardButton("🔙 Volver a Meses", callback_data="act_res_volver")]
+        [InlineKeyboardButton(btn_pdf_act, callback_data=f"descargar_pdf_act_{mes_str}")],
+        [InlineKeyboardButton(btn_volver_meses, callback_data="act_res_volver")]
     ])
 
     if query:
@@ -1264,7 +1384,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
                 cambio_biometrico = True
         except Exception as e:
             logger.error(f"Error guardando peso desde perfil para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar el peso: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_peso", "❌ Error al actualizar el peso: {e}").format(e=e))
 
     elif context.user_data.get('awaiting_edit_perfil_altura'):
         context.user_data['awaiting_edit_perfil_altura'] = False
@@ -1284,7 +1404,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
             cambio_biometrico = True
         except Exception as e:
             logger.error(f"Error guardando altura para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar la altura: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_altura", "❌ Error al actualizar la altura: {e}").format(e=e))
 
     elif context.user_data.get('awaiting_edit_perfil_cintura'):
         context.user_data['awaiting_edit_perfil_cintura'] = False
@@ -1304,7 +1424,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
             cambio_biometrico = True
         except Exception as e:
             logger.error(f"Error guardando cintura para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar la cintura: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_cintura", "❌ Error al actualizar la cintura: {e}").format(e=e))
 
     elif context.user_data.get('awaiting_edit_perfil_cuello'):
         context.user_data['awaiting_edit_perfil_cuello'] = False
@@ -1324,7 +1444,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
             cambio_biometrico = True
         except Exception as e:
             logger.error(f"Error guardando cuello para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar el cuello: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_cuello", "❌ Error al actualizar el cuello: {e}").format(e=e))
 
     elif context.user_data.get('awaiting_edit_perfil_cadera'):
         context.user_data['awaiting_edit_perfil_cadera'] = False
@@ -1344,7 +1464,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
             cambio_biometrico = True
         except Exception as e:
             logger.error(f"Error guardando cadera para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar la cadera: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_cadera", "❌ Error al actualizar la cadera: {e}").format(e=e))
 
     elif context.user_data.get('awaiting_edit_perfil_nombre'):
         context.user_data['awaiting_edit_perfil_nombre'] = False
@@ -1361,7 +1481,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
             await update.message.reply_text(msg_ok, parse_mode="Markdown")
         except Exception as e:
             logger.error(f"Error guardando nombre para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar el nombre: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_nombre", "❌ Error al actualizar el nombre: {e}").format(e=e))
 
     elif context.user_data.get('awaiting_edit_perfil_prof'):
         context.user_data['awaiting_edit_perfil_prof'] = False
@@ -1378,7 +1498,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
             await update.message.reply_text(msg_ok, parse_mode="Markdown")
         except Exception as e:
             logger.error(f"Error guardando profesional para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar el profesional: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_prof", "❌ Error al actualizar el profesional: {e}").format(e=e))
 
     elif context.user_data.get('awaiting_edit_perfil_ritmo'):
         context.user_data['awaiting_edit_perfil_ritmo'] = False
@@ -1401,7 +1521,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
             cambio_biometrico = True
         except Exception as e:
             logger.error(f"Error guardando ritmo para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar el ritmo: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_ritmo", "❌ Error al actualizar el ritmo: {e}").format(e=e))
 
     elif context.user_data.get('awaiting_edit_perfil_idioma'):
         context.user_data['awaiting_edit_perfil_idioma'] = False
@@ -1419,7 +1539,7 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
             await update.message.reply_text(msg_ok, parse_mode="Markdown")
         except Exception as e:
             logger.error(f"Error guardando idioma para {user_id}: {e}")
-            await update.message.reply_text(f"❌ Error al actualizar el idioma: {e}")
+            await update.message.reply_text(traducciones.get("06_bot_err_act_idioma", "❌ Error al actualizar el idioma: {e}").format(e=e))
 
     # --- RECÁLCULO DINÁMICO INMEDIATO ---
     if cambio_biometrico and mensaje_exito:
@@ -1495,6 +1615,10 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg_esp.edit_text(txt_err_manual)
         return
         
+    if context.user_data.get("esperando_usuario_saldo") or context.user_data.get("esperando_estrellas_saldo_para"):
+        if await procesar_paso_saldo(update, context):
+            return
+
     raw_text = update.message.text.strip() if update.message and update.message.text else ""
     if not raw_text:
         return
@@ -1622,7 +1746,7 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
 @requiere_registro
 async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    lang = obtener_idioma_usuario(user_id) or "es"
+    lang = await asyncio.to_thread(obtener_idioma_usuario, user_id) or "es"
     traducciones = obtener_traducciones_db(lang) or {}
 
     caption = update.message.caption.strip() if update.message.caption else ""
@@ -1630,33 +1754,35 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     txt_analizando_img = traducciones.get("07_bot_analizando_imagen", "📸 Analizando imagen...")
     msg = await update.message.reply_text(txt_analizando_img)
 
-    try:
-        photo_bytes_originales = await (await update.message.photo[-1].get_file()).download_as_bytearray()
-        np_arr = np.frombuffer(photo_bytes_originales, np.uint8)
+    def _procesar_imagen_opencv_sync(raw_bytes):
+        np_arr = np.frombuffer(raw_bytes, np.uint8)
         img = cv2.imdecode(np_arr, cv2.IMREAD_COLOR)
-
-        tiene_codigo_local = False
+        tiene_cod = False
         if img is not None:
-            detector = cv2.barcode.BarcodeDetector()
-            retval, points = detector.detect(img)
-            if retval: tiene_codigo_local = True
-
-        if img is not None:
+            try:
+                detector = cv2.barcode.BarcodeDetector()
+                retval, _ = detector.detect(img)
+                if retval:
+                    tiene_cod = True
+            except Exception:
+                pass
             h, w = img.shape[:2]
             max_dim = 1280
             if max(h, w) > max_dim:
                 scale = max_dim / float(max(h, w))
                 img = cv2.resize(img, (int(w * scale), int(h * scale)), interpolation=cv2.INTER_AREA)
-            
             success, encoded_img = cv2.imencode(".jpg", img, [int(cv2.IMWRITE_JPEG_QUALITY), 90])
-            photo_bytes_comprimidos = encoded_img.tobytes() if success else photo_bytes_originales
+            comp_bytes = encoded_img.tobytes() if success else bytes(raw_bytes)
         else:
-            photo_bytes_comprimidos = photo_bytes_originales
-        
-        base64_image = base64.b64encode(photo_bytes_comprimidos).decode("utf-8")
+            comp_bytes = bytes(raw_bytes)
+        return tiene_cod, base64.b64encode(comp_bytes).decode("utf-8")
+
+    try:
+        photo_bytes_originales = await (await update.message.photo[-1].get_file()).download_as_bytearray()
+        tiene_codigo_local, base64_image = await asyncio.to_thread(_procesar_imagen_opencv_sync, photo_bytes_originales)
 
         if tiene_codigo_local:
-            permitido, msg_limite = verificar_limite_diario_ia(user_id, tipo="foto")
+            permitido, msg_limite = await asyncio.to_thread(verificar_limite_diario_ia, user_id, tipo="foto")
             if not permitido:
                 try: await msg.edit_text(msg_limite, parse_mode="Markdown")
                 except Exception: pass
@@ -1676,10 +1802,32 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 return
         
         tarea_animacion = asyncio.create_task(animar_carga(msg, traducciones))
+        tarea_analisis = asyncio.create_task(
+            analizar_imagen_con_ia(base64_image, user_id, msg_obj=msg, caption=caption)
+        )
+        context.user_data['foto_msg_espera_id'] = msg.message_id
+        context.user_data['foto_animacion_task'] = tarea_animacion
+        context.user_data['foto_analisis_task'] = tarea_analisis
         try:
-            data = await analizar_imagen_con_ia(base64_image, user_id, msg_obj=msg, caption=caption)
+            data = await asyncio.wait_for(tarea_analisis, timeout=60.0)
+        except asyncio.TimeoutError:
+            tarea_analisis.cancel()
+            try:
+                txt_timeout = traducciones.get(
+                    "06_bot_foto_timeout_1min",
+                    "⏱️ **Tiempo de espera agotado (1 minuto).**\nLa IA no respondió a tiempo y se canceló el análisis. Por favor, volvé a enviar la imagen o ingresá la ingesta por texto o audio."
+                ).replace('\\n', '\n')
+                await msg.edit_text(txt_timeout, parse_mode="Markdown")
+            except Exception:
+                pass
+            return
+        except asyncio.CancelledError:
+            return
         finally:
             tarea_animacion.cancel()
+            context.user_data.pop('foto_animacion_task', None)
+            context.user_data.pop('foto_analisis_task', None)
+            context.user_data.pop('foto_msg_espera_id', None)
             
         tipo = str(data.get("tipo", "")).strip().upper()
 
@@ -1704,17 +1852,18 @@ async def handle_photo(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.warning(f"⚠️ Falla crítica procesando imagen para usuario {user_id}: {e}")
         try: await msg.edit_text(traducciones.get("07_bot_error_timeout_foto", "⚠️ **Error al procesar la imagen.** Por favor, ingresá los datos por texto o voz."), parse_mode="Markdown")
         except Exception: pass
+
         
 @requiere_registro
 async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    lang = obtener_idioma_usuario(user_id) or "es"
+    lang = await asyncio.to_thread(obtener_idioma_usuario, user_id) or "es"
     traducciones = obtener_traducciones_db(lang) or {}
 
     if context.user_data.pop("esperando_consulta_ayuda", False):
         return await procesar_audio_ayuda(update, context)
 
-    permitido, msg_limite = verificar_limite_diario_ia(user_id, tipo="texto")
+    permitido, msg_limite = await asyncio.to_thread(verificar_limite_diario_ia, user_id, tipo="texto")
     if not permitido:
         await update.message.reply_text(msg_limite, parse_mode="Markdown")
         return
@@ -1747,35 +1896,40 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         configuracion_gen = {"response_mime_type": "application/json", "temperature": 0.1}
         payload_ia = ["Procesá este audio:", audio_data]
 
-        try:
-            model = genai.GenerativeModel(MODELO_AUDIO, system_instruction=system_prompt)
-            resp = await asyncio.to_thread(model.generate_content, payload_ia, generation_config=configuracion_gen)
-            data = json.loads(resp.text.replace("```json", "").replace("```", "").strip())
-        except Exception as e_prin:
-            logger.warning(f"⚠️ Falla Principal Audio ({MODELO_AUDIO}): {e_prin}. Pasando a Respaldo...")
-            msg_ocupado = traducciones.get("07_bot_audio_servidor_ocupado", "⚠️ Servidor de audio ocupado. Cambiando a servidor de respaldo...")
-            try: await msg.edit_text(msg_ocupado)
-            except Exception: pass
-            
+        secuencia_audio = [
+            ("GEMINI", MODELO_AUDIO),
+            ("OPENROUTER", ROUTER_AUDIO),
+            ("GEMINI", MODELO_RESPALDO),
+            ("OPENROUTER", ROUTER_RESPALDO),
+        ]
+        data = None
+        for idx, (prov, mod) in enumerate(secuencia_audio):
             try:
-                model_resp = genai.GenerativeModel(MODELO_RESPALDO, system_instruction=system_prompt)
-                resp_resp = await asyncio.to_thread(model_resp.generate_content, payload_ia, generation_config=configuracion_gen)
-                data = json.loads(resp_resp.text.replace("```json", "").replace("```", "").strip())
-            except Exception as e_resp:
-                logger.warning(f"⚠️ Falla Respaldo Audio ({MODELO_RESPALDO}): {e_resp}. Pasando a Emergencia...")
-                msg_emerg = traducciones.get("07_bot_audio_servidor_emergencia", "⚠️ Reintentando conexión con servidor de emergencia...")
-                try: await msg.edit_text(msg_emerg)
-                except Exception: pass
-                
-                try:
-                    model_emer = genai.GenerativeModel(MODELO_EMERGENCIA, system_instruction=system_prompt)
-                    resp_emer = await asyncio.to_thread(model_emer.generate_content, payload_ia, generation_config=configuracion_gen)
-                    data = json.loads(resp_emer.text.replace("```json", "").replace("```", "").strip())
-                except Exception as e_emer:
-                    logger.error(f"❌ Fallaron todos los modelos de audio: {e_emer}")
-                    msg_error_conex = traducciones.get("07_bot_audio_error_conexion", "⚠️ **Error de conexión.** Todos los servidores fallaron. Por favor, reintentá más tarde.")
-                    await msg.edit_text(msg_error_conex, parse_mode="Markdown")
-                    return
+                if prov == "GEMINI":
+                    model = genai.GenerativeModel(mod, system_instruction=system_prompt)
+                    resp = await asyncio.to_thread(model.generate_content, payload_ia, generation_config=configuracion_gen)
+                    data = json.loads(resp.text.replace("```json", "").replace("```", "").strip())
+                else:
+                    txt_or = await asyncio.to_thread(_llamar_openrouter_sync, mod, system_prompt, "Procesá este audio:", None, audio_bytes, True, 0.1)
+                    data = json.loads(txt_or.replace("```json", "").replace("```", "").strip())
+                break
+            except Exception as e_aud:
+                logger.warning(f"⚠️ Falla Audio ({prov} - {mod}): {e_aud}. Pasando al siguiente respaldo...")
+                notificar_fallo_modelo_admin(prov, mod, "Audio Bot", str(e_aud))
+                if idx == 0:
+                    msg_ocupado = traducciones.get("07_bot_audio_servidor_ocupado", "⚠️ Servidor de audio ocupado. Cambiando a servidor de respaldo...")
+                    try: await msg.edit_text(msg_ocupado)
+                    except Exception: pass
+                elif idx == 2:
+                    msg_emerg = traducciones.get("07_bot_audio_servidor_emergencia", "⚠️ Reintentando conexión con servidor de emergencia...")
+                    try: await msg.edit_text(msg_emerg)
+                    except Exception: pass
+
+        if not data:
+            logger.error("❌ Fallaron todos los modelos de audio (GEMINI -> OPENROUTER -> GEMINI -> OPENROUTER)")
+            msg_error_conex = traducciones.get("07_bot_audio_error_conexion", "⚠️ **Error de conexión.** Todos los servidores fallaron. Por favor, reintentá más tarde.")
+            await msg.edit_text(msg_error_conex, parse_mode="Markdown")
+            return
 
         transcription = data.get("transcripcion", "")
         tipo = str(data.get("tipo", "")).strip().upper()
@@ -1831,7 +1985,6 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
                         num_val = int(m_min.group(1))
                         if 'hora' in m_min.group(0).lower() or 'h' in m_min.group(0).lower():
                             num_val *= 60
-                        resto = (transcription[:m_min.start()] + transcription[m_min.end():]).strip()
                         resto = re.sub(r'\b(de|por|durante)\s*$', '', transcription[:m_min.start()], flags=re.IGNORECASE).strip() + " " + re.sub(r'^\s*(de|por|durante)\b', '', transcription[m_min.end():], flags=re.IGNORECASE).strip()
                         resto = re.sub(r'\s+', ' ', resto).strip()
                         item["alimento"] = f"{num_val} min {resto}" if resto else f"{num_val} min {alim}"
@@ -1843,6 +1996,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         txt_err = traducciones.get("07_bot_error_procesar_audio", "❌ Error al procesar audio: {e}").format(e=e)
         try: await msg.edit_text(txt_err)
         except Exception: pass
+
                     
 # =====================================================================================================================================
 #                FINAL                               COMANDOS COMIDA COMANDOS ACTIVIDAD                           FINAL
@@ -1886,6 +2040,7 @@ async def facturar_saldo_del_mes(context: ContextTypes.DEFAULT_TYPE, user_id: in
         
 # 1. COMANDO /pagar (Menú dinámico de planes desde Supabase)
 # =========================================================================
+@requiere_registro
 async def cmd_pagar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Muestra al usuario los planes de pago disponibles de forma dinámica."""
     user_id = update.effective_user.id
@@ -1894,7 +2049,7 @@ async def cmd_pagar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         conn, cur = _asegurar_tabla_y_conectar("Planes", tipo_tabla="planes")
-        cur.execute('SELECT "plan_id", "descripcion", "estrellas" FROM "Planes" WHERE "activo" = TRUE')
+        cur.execute('SELECT "plan_id", "descripcion", "estrellas" FROM "Planes" WHERE "activo" = TRUE ORDER BY "estrellas" ASC, "id" ASC')
         planes = cur.fetchall()
         cur.close()
         conn.close()
@@ -1910,14 +2065,38 @@ async def cmd_pagar(update: Update, context: ContextTypes.DEFAULT_TYPE):
             nombre_plan = traducciones.get(str(plan_id).strip(), descripcion_db)
             keyboard.append([InlineKeyboardButton(f"{nombre_plan} ({estrellas} ⭐)", callback_data=f"comprar_{plan_id}")])
 
+        # Consultar plan actual del usuario para mostrarlo arriba
+        info_plan_actual = ""
+        try:
+            conn_u, cur_u = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+            cur_u.execute('SELECT "Estado", "plan_activo", "plan_preferido", "vencimiento_suscripcion" FROM "Usuarios" WHERE "User ID" = %s', (str(user_id),))
+            fu = cur_u.fetchone()
+            cur_u.close(); conn_u.close()
+            if fu:
+                est_u = str(fu[0] if fu[0] is not None else "0").strip().lower()
+                p_act = str(fu[1] or "basico_1m").strip()
+                p_pref = str(fu[2] or "").strip()
+                venc_u = str(fu[3] or "").strip()
+                if est_u == "0":
+                    etq_plan = "Plan Básico (Gratuito)"
+                else:
+                    etq_plan = f"{p_act}" + (f" (vence: {venc_u})" if venc_u else "")
+                info_plan_actual = f"📌 **Tu plan actual:** `{etq_plan}`\n"
+                if p_pref:
+                    info_plan_actual += f"🔄 **Próximo plan elegido (día 5):** `{p_pref}`\n"
+                info_plan_actual += "\n"
+        except Exception:
+            pass
+
         reply_markup = InlineKeyboardMarkup(keyboard)
-        msg_titulo = traducciones.get("10_pagar_titulo", "⭐ **Seleccioná el plan con el que deseás abonar o renovar tu suscripción:**\n\n"
+        msg_titulo = info_plan_actual + traducciones.get("10_pagar_titulo", "⭐ **Seleccioná el plan con el que deseás abonar o renovar tu suscripción:**\n\n"
             "_(Estimación referencial: 100 ⭐ equivalen aprox. a 2.00 USD)_")
-        await update.message.reply_text(
+        m_env = await update.message.reply_text(
             msg_titulo,
             reply_markup=reply_markup,
             parse_mode="Markdown"
         )
+        context.user_data['last_menu_msg_id'] = m_env.message_id
     except Exception as e:
         logger.error(f"Error al cargar planes dinámicos para /pagar: {e}")
         msg_error = traducciones.get("10_pagar_error_carga", "❌ Ocurrió un error al cargar las opciones de pago.")
@@ -1935,41 +2114,25 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     data = query.data
     
-    # Lógica de rescate prorrateado para Estado 3
+    # Lógica de rescate con 3 tramos fijos (Plan Básico) para Estado 3
     if data == "rescate_mensual":
         try:
-            conn, cur = _asegurar_tabla_y_conectar("Planes", tipo_tabla="planes")
-            cur.execute('SELECT "estrellas" FROM "Planes" WHERE "plan_id" = %s', ('1_mes',))
-            plan_base = cur.fetchone()
-            cur.close()
-            conn.close()
-
-            estrellas_mes = plan_base[0] if plan_base else 250
-            
-            hoy = datetime.now()
-            dias_en_mes = calendar.monthrange(hoy.year, hoy.month)[1]
-            dias_restantes = dias_en_mes - hoy.day + 1
-            
-            estrellas_prorrateo = math.floor((estrellas_mes / dias_en_mes) * dias_restantes)
-            
-            item_desc_rescate = traducciones.get("10_rescate_item_desc", "Activación hasta fin de mes ({dias_restantes} días)").format(dias_restantes=dias_restantes)
-            precios = [LabeledPrice(item_desc_rescate, estrellas_prorrateo)]
-            
-            titulo_rescate = traducciones.get("10_rescate_inv_titulo", "Activación de Cuenta")
-            desc_rescate = traducciones.get("10_rescate_inv_desc", "Abono prorrateado para habilitar la cuenta hasta el último día del mes actual.")
+            hoy = obtener_ahora_arg()
+            info_r = obtener_datos_rescate_basico(hoy.day)
+            payload_rescate = f"rescate_mensual_bonif_{user_id}" if info_r["bonificado"] else f"rescate_mensual_{user_id}"
+            precios = [LabeledPrice(info_r["item_desc"], info_r["estrellas"])]
 
             await context.bot.send_invoice(
                 chat_id=int(user_id),
-                title=titulo_rescate,
-                description=desc_rescate,
-                payload=f"rescate_mensual_{user_id}",
+                title=info_r["inv_titulo"],
+                description=info_r["inv_desc"],
+                payload=payload_rescate,
                 provider_token="",
                 currency="XTR",
                 prices=precios,
                 start_parameter="rescate"
             )
-            msg_gen_fact = traducciones.get("10_rescate_factura_generada", "✅ Se generó la factura por **{estrellas_prorrateo} Estrellas** para reactivar tu cuenta.").format(estrellas_prorrateo=estrellas_prorrateo)
-            await query.edit_message_text(msg_gen_fact, parse_mode="Markdown")
+            await query.edit_message_text(info_r["msg_cartel"], parse_mode="Markdown")
         except Exception as e:
             logger.error(f"Error generando rescate mensual para {user_id}: {e}")
             msg_err_act = traducciones.get("10_rescate_error_act", "❌ Error al procesar la activación.")
@@ -2002,22 +2165,10 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         cur.close()
         conn.close()
 
-        precios = [LabeledPrice(descripcion, estrellas)]
-        payload_transaccion = f"pago_{plan_id}_{user_id}"
-
-        desc_factura_tpl = traducciones.get("10_pagar_factura_desc", "Suscripción - {descripcion}")
-        await context.bot.send_invoice(
-            chat_id=int(user_id),
-            title=descripcion,
-            description=desc_factura_tpl.format(descripcion=descripcion),
-            payload=payload_transaccion,
-            provider_token="",
-            currency="XTR",
-            prices=precios,
-            start_parameter=f"pay_{plan_id}"
+        msg_enviado_tpl = traducciones.get(
+            "10_pagar_preferido_guardado",
+            "✅ **¡Plan preferido guardado!**\n\nHas seleccionado: **{descripcion} ({estrellas} Estrellas/mes)**.\n📅 La facturación general se emite el **día 1 de cada mes**. Si excedés tu cuota diaria antes de esa fecha, te enviaremos el prorrateo por los días restantes."
         )
-        
-        msg_enviado_tpl = traducciones.get("10_pagar_enviado", "✅ Has seleccionado: **{descripcion} ({estrellas} Estrellas)**.\nTe hemos enviado la factura para abonar en el chat.")
         await query.edit_message_text(msg_enviado_tpl.format(descripcion=descripcion, estrellas=estrellas).replace('\\n', '\n'), parse_mode="Markdown")
 
     except Exception as e:
@@ -2103,15 +2254,20 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
 
-        # Lógica del pago de rescate prorrateado
+        # Lógica del pago de rescate (3 tramos fijos Plan Básico)
         if payload.startswith("rescate_mensual_"):
-            hoy = datetime.now().date()
-            ultimo_dia_mes = calendar.monthrange(hoy.year, hoy.month)[1]
-            nuevo_vencimiento = hoy.replace(day=ultimo_dia_mes).strftime("%Y-%m-%d")
+            hoy = obtener_ahora_arg().date()
+            if payload.startswith("rescate_mensual_bonif_") or hoy.day >= 21:
+                mes_sig = hoy + relativedelta(months=1)
+                ultimo_dia_sig = calendar.monthrange(mes_sig.year, mes_sig.month)[1]
+                nuevo_vencimiento = mes_sig.replace(day=ultimo_dia_sig).strftime("%Y-%m-%d")
+            else:
+                ultimo_dia_mes = calendar.monthrange(hoy.year, hoy.month)[1]
+                nuevo_vencimiento = hoy.replace(day=ultimo_dia_mes).strftime("%Y-%m-%d")
 
             cur.execute(
-                'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "Estado" = %s WHERE "User ID" = %s',
-                (nuevo_vencimiento, "10", user_id)
+                'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_activo" = %s, "Estado" = %s WHERE "User ID" = %s',
+                (nuevo_vencimiento, "basico_1m", "10", user_id)
             )
             conn.commit()
             cur.close()
@@ -2119,7 +2275,7 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
 
             msg_rescate_exito = traducciones.get(
                 "10_pago_exito_rescate",
-                "⭐ **¡Cuenta reactivada con éxito!**\n\nTu acceso ha sido restaurado y tu ciclo de facturación se ha ajustado para el {nuevo_vencimiento}.\nYa podés seguir utilizando todos los comandos."
+                "⭐ **¡Cuenta reactivada con éxito!**\n\nTu Plan Básico está activo hasta el **{nuevo_vencimiento}**.\nYa podés seguir utilizando todos los comandos con IA y fotos."
             ).format(nuevo_vencimiento=nuevo_vencimiento).replace('\\n', '\n')
 
             await update.message.reply_text(msg_rescate_exito, parse_mode="Markdown")
@@ -2141,6 +2297,28 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
             )
             await update.message.reply_text(msg_pago_exito_tpl.format(total_estrellas_pagadas=total_estrellas_pagadas).replace('\\n', '\n'), parse_mode="Markdown")
 
+            return
+
+        # Lógica de ampliación prorrateada por exceso de cuota (activa hasta fin de mes)
+        if payload.startswith("prorrateo_"):
+            plan_id = payload.replace("prorrateo_", "").rsplit("_", 1)[0]
+            hoy = datetime.now().date()
+            ultimo_dia_mes = calendar.monthrange(hoy.year, hoy.month)[1]
+            nuevo_vencimiento = hoy.replace(day=ultimo_dia_mes).strftime("%Y-%m-%d")
+
+            cur.execute(
+                'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_activo" = %s, "Estado" = %s WHERE "User ID" = %s',
+                (nuevo_vencimiento, plan_id, "10", user_id)
+            )
+            conn.commit()
+            cur.close()
+            conn.close()
+
+            msg_prorrateo = traducciones.get(
+                "06_pago_exito_prorrateo",
+                "⭐ **¡Plan ampliado con éxito!**\n\nYa tenés activas las cuotas del plan **{plan_id}** hasta el **{nuevo_vencimiento}**. El día 1 del próximo mes se renovará automáticamente."
+            ).format(plan_id=plan_id, nuevo_vencimiento=nuevo_vencimiento).replace('\\n', '\n')
+            await update.message.reply_text(msg_prorrateo, parse_mode="Markdown")
             return
 
         # Lógica de Planes regulares
@@ -2186,9 +2364,10 @@ async def proceso_masivo_cobros(context: ContextTypes.DEFAULT_TYPE):
     """Proceso periódico que emite facturas considerando el plan preferido o 1 mes por defecto."""
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        cur.execute('SELECT "User ID", "plan_preferido" FROM "Usuarios"')
+        cur.execute('SELECT "User ID", "plan_preferido", "Estado", "plan_activo", "vencimiento_suscripcion" FROM "Usuarios"')
         usuarios = cur.fetchall()
-        
+        hoy_str = obtener_ahora_arg().strftime("%Y-%m-%d")
+
         conn_p, cur_p = _asegurar_tabla_y_conectar("Planes", tipo_tabla="planes")
         cur_p.execute('SELECT "plan_id", "descripcion", "estrellas" FROM "Planes"')
         planes_dict = {row[0]: {"descripcion": row[1], "estrellas": row[2]} for row in cur_p.fetchall()}
@@ -2196,13 +2375,22 @@ async def proceso_masivo_cobros(context: ContextTypes.DEFAULT_TYPE):
         conn_p.close()
 
         for user in usuarios:
-            user_id, plan_preferido = user[0], user[1]
+            user_id, plan_preferido, estado_raw, plan_activo, venc_str = user[0], user[1], user[2], user[3], user[4]
+            est_clean = str(estado_raw if estado_raw is not None else "0").strip().lower()
+            if est_clean in ("baja", "suspendido", "3"):
+                continue
+            # Si está en plan gratuito (Estado 0) y NO pidió cambiar de plan, no se le factura
+            if est_clean == "0" and not plan_preferido:
+                continue
+            # Si ya está en plan pago y su suscripción vence después de hoy, no se le factura todavía
+            if est_clean != "0" and venc_str and str(venc_str).strip() > hoy_str:
+                continue
             
             u_lang = obtener_idioma_usuario(int(str(user_id).split('.')[0].strip())) or 'es'
             u_trad = obtener_traducciones_db(u_lang) or {}
 
-            plan_a_facturar = plan_preferido if plan_preferido in planes_dict else "1_mes"
-            datos_plan = planes_dict.get(plan_a_facturar, planes_dict.get("1_mes"))
+            plan_a_facturar = plan_preferido if plan_preferido in planes_dict else "basico_1m"
+            datos_plan = planes_dict.get(plan_a_facturar, planes_dict.get("basico_1m"))
 
             if not datos_plan:
                 continue
@@ -2247,66 +2435,6 @@ async def proceso_masivo_cobros(context: ContextTypes.DEFAULT_TYPE):
 #                       INICIO                         COMANDO START                          INICIO  
 # =========================================================================================================================================
 
-async def cmd_start_reserva(update: Update, context: ContextTypes.DEFAULT_TYPE):
-
-    user = update.effective_user
-    user_id = user.id
-    
-    # --- NUEVO: Capturamos al curioso apenas pisa /start ---
-    nombre_tg = user.first_name or ""
-    username_tg = f"@{user.username}" if user.username else ""
-    await asyncio.to_thread(registrar_curioso_preventa_db, user_id, nombre_tg, username_tg, "cmd_start")
-    # -------------------------------------------------------
-
-    lang = obtener_idioma_usuario(user_id) or 'es'
-    traducciones = obtener_traducciones_db(lang) or {}
-    msg = traducciones.get('09_start_mensaje_bienvenida', 
-        "👋 *¡Bienvenido a tu Bot Nutricional Personalizado!*\n\n"
-        "Guía rápida de comandos e ingresos disponibles:\n\n"
-        "📌 *Comandos Principales:*\n"
-        "• `/alta`: Apertura de cuenta ingresando los datos.\n"
-        "• `/barra`: Ingresa por código de barras un comestible.\n"
-        "• `/borracomida`: Borra una comida de la Planilla.\n"
-        "• `/comidas`: Planilla de comidas precargadas y PDF.\n"
-        "• `/diario`: Ingestas seleccionando por teclado y PDF.\n"
-        "• `/eliminar`: Borra ingestas y actividades.\n"
-        "• `/GET`: Actualiza GET por reloj inteligente .\n"
-        "• `/ayuda`: Resumen de comandos y manual en PDF.\n"
-        "• `/pago`: Elegir el plan o promoción de pago vigente.\n"
-        "• `/perfil`: Actualización de datos biométricos.\n"
-        "• `/peso`: Registro o control de peso mensual \n"
-        "• `/presi`: Registro y consulta de presión arterial.\n"
-        "• `/receta`: Calculadora Web para registrar comidas.\n"
-        "• `/resumen`: Reporte mensual de calorías y PDF .\n"
-        "• `/semana`: Estadística semanal (calorías, fibras, etc.).\n\n"
-        "• `/x`: Cancelar comando.\n\n"
-        "📌 *Métodos de Registro y consultas directas:*\n"
-        "• *Ingestas con IA:*  📝 Texto, 🎤 Audio, 📸 Foto.\n"
-        "• *Ingestas con IA:*  📸 Foto de un código de barras\n"
-        "• *Ingestas sin IA:*  📝 Planilla precargada *COMIDA.\n"
-        "• *Presión arterial:* 📸 Foto del tensiómetro digital\n"
-        "• *Actividad física:* 📝 Texto o 🎤 Audio.\n"
-        "• *Resumen diario:*   🎤 Audio: Consumos del dia 5. \n"
-        "• *Resumen semanal:*  🎤 Audio: Detalle de la semana \n"
-        "• *Resumen mensual:*  🎤 Audio: resumen de agosto. \n\n"
-    )
-    
-    texto_final = msg.replace('<br>', '\n').replace('\\n', '\n')
-    texto_final = re.sub(r'\n{2,}', '\n\n', texto_final)
-    
-    btn_manual_txt = traducciones.get('09_btn_descargar_manual', "📄 Descargar Manual Completo en PDF")
-    
-    keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton(btn_manual_txt, callback_data=f"descargar_manual_user_{lang}")]
-    ])
-    
-    try:
-        await update.message.reply_text(texto_final, reply_markup=keyboard, parse_mode="Markdown")
-    except Exception as e:
-        logger.error(f"Error de formato Markdown en /start: {e}")
-        await update.message.reply_text(texto_final, reply_markup=keyboard)
-        
-
 #                   INICIO                                    COMANDO DIA COMNADO DIARIO                            INICIO  DB OK
 # =====================================================================================================================================
 
@@ -2346,18 +2474,15 @@ async def cmd_diario(update: Update, context: ContextTypes.DEFAULT_TYPE):
     
     texto_titulo = traducciones.get("08_inf_diario_titulo", "📅 **Consulta de Diario:** Seleccioná qué día querés revisar:")
     
-    await update.message.reply_text(
-        texto_titulo, 
-        reply_markup=keyboard, 
-        parse_mode="Markdown"
-    )
+    m_env = await update.message.reply_text(texto_titulo, reply_markup=keyboard, parse_mode="Markdown")
+    context.user_data['last_menu_msg_id'] = m_env.message_id
     
 async def mostrar_diario_fecha(update_or_query, user_id, fecha_str):
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
 
     try:
-        df = obtener_datos_usuario(user_id)
+        df = await asyncio.to_thread(obtener_datos_usuario, user_id)
         df_diario = df[df['Fecha'].astype(str).str.strip() == str(fecha_str).strip()] if not df.empty and 'Fecha' in df.columns else pd.DataFrame()
 
         if df_diario.empty:
@@ -2574,7 +2699,7 @@ async def generar_y_enviar_pdf_diario_callback(update: Update, context: ContextT
     cb_data = query.data
     fecha_str = cb_data.replace("descargar_pdf_diario_", "").strip()
     
-    df = obtener_datos_usuario(user_id)
+    df = await asyncio.to_thread(obtener_datos_usuario, user_id)
     df_diario = df[df['Fecha'].astype(str).str.strip() == str(fecha_str).strip()] if not df.empty and 'Fecha' in df.columns else pd.DataFrame()
     pdf_buffer = generar_pdf_diario_bytes(fecha_str, df_diario, user_id)
     
@@ -2709,7 +2834,7 @@ async def cmd_mensaje(update: Update, context: ContextTypes.DEFAULT_TYPE):
     fin_str = fin_sem.strftime("%Y-%m-%d")
 
     try:
-        df_datos = obtener_datos_usuario(user_id) 
+        df_datos = await asyncio.to_thread(obtener_datos_usuario, user_id) 
         if df_datos.empty or 'Fecha' not in df_datos.columns:
             msg_sin_dat = traducciones.get("08_inf_semana_sin_dat", "⚠️ No hay datos registrados entre el {inicio_str} y el {fin_str}.").format(inicio_str=inicio_str, fin_str=fin_str)
             await msg_espera.edit_text(msg_sin_dat)
@@ -2832,11 +2957,8 @@ async def cmd_resumen(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ])
 
     texto_titulo = traducciones.get("08_inf_mes_titulo", "📊 **Resumen Mensual:** Seleccioná la opción que querés consultar:")
-    await update.message.reply_text(
-        texto_titulo, 
-        reply_markup=keyboard, 
-        parse_mode="Markdown"
-    )
+    m_env = await update.message.reply_text(texto_titulo, reply_markup=keyboard, parse_mode="Markdown")
+    context.user_data['last_menu_msg_id'] = m_env.message_id
         
 
 async def mostrar_resumen_mes(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2921,7 +3043,7 @@ async def mostrar_resumen_mes(update: Update, context: ContextTypes.DEFAULT_TYPE
             if not await _validar_peso_mes_actual(update, context):
                 return
 
-        df_datos = obtener_datos_usuario(user_id) 
+        df_datos = await asyncio.to_thread(obtener_datos_usuario, user_id) 
         
         if not df_datos.empty and 'Fecha' in df_datos.columns:
             df_datos['Fecha_dt'] = pd.to_datetime(df_datos['Fecha'], errors='coerce')
@@ -3086,7 +3208,7 @@ async def generar_y_enviar_pdf_resumen(update: Update, context: ContextTypes.DEF
                 await mensaje_espera.delete()
                 return
 
-        df_datos = obtener_datos_usuario(user_id) 
+        df_datos = await asyncio.to_thread(obtener_datos_usuario, user_id) 
         
         if not df_datos.empty and 'Fecha' in df_datos.columns:
             df_datos['Fecha_dt'] = pd.to_datetime(df_datos['Fecha'])
@@ -3177,7 +3299,7 @@ def evaluar_dias_validos(registros, fecha_inicio, fecha_fin):
 
 async def recordatorio_lunes_presion(context):
     try:
-        records = obtener_todos_usuarios()
+        records = await asyncio.to_thread(obtener_todos_usuarios)
         if not records:
             return
 
@@ -3201,7 +3323,7 @@ async def recordatorio_lunes_presion(context):
             lang = obtener_idioma_usuario(user_id) or 'es'
             traducciones = obtener_traducciones_db(lang) or {}
 
-            df_presion = obtener_datos_presion_db(user_id) 
+            df_presion = await asyncio.to_thread(obtener_datos_presion_db, user_id) 
             
             tiene_medicion_reciente = False
             if not df_presion.empty and 'Fecha_Dia' in df_presion.columns:
@@ -3256,7 +3378,7 @@ def evaluar_perdon_alta(fecha_alta_str: str, fecha_auditoria) -> bool:
         
 
 async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, momento: str):
-    registros_usuarios = obtener_todos_usuarios()
+    registros_usuarios = await asyncio.to_thread(obtener_todos_usuarios)
     if not registros_usuarios:
         return
 
@@ -3275,12 +3397,11 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
     es_martes_manana = (hoy.weekday() == 1 and momento == 'manana')
     es_informe_mensual_pdf = (hoy.day in [5, 20] and momento == 'tarde')
     
-    es_primer_dia_mes = (hoy.day == 1 and momento == 'manana')
+    es_dia_2 = (hoy.day == 2 and momento == 'tarde')
     es_dia_5 = (hoy.day == 5 and momento == 'tarde')
     es_dia_20 = (hoy.day == 20 and momento == 'tarde')
 
-    if es_primer_dia_mes and 'proceso_masivo_cobros' in globals():
-        await proceso_masivo_cobros(context)
+    # Facturación del día 1 ya programada en job_queue.run_monthly (00:05)
 
     if es_dia_5 or es_dia_20:
         try:
@@ -3345,82 +3466,93 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
             lang_u = obtener_idioma_usuario(user_id) or 'es'
             traducciones = obtener_traducciones_db(lang_u) or {}
 
-            if es_dia_5:
-                inicio_check = hoy - timedelta(days=14)
-                fin_check = hoy
-                registros_u = obtener_registros_usuario(user_id)
-                dias_validos = evaluar_dias_validos(registros_u, inicio_check, fin_check)
-                dias_evaluados = (fin_check - inicio_check).days + 1
-                faltas = dias_evaluados - dias_validos
-                
-                if faltas >= 5:
-                    msg_aviso = traducciones.get(
-                        "08_notif_freemium_aviso5",
-                        "⚠️ **Aviso de uso gratuito:** Te recordamos que para mantener la beca de uso 100% gratuito de la plataforma, necesitás registrar tus comidas al menos 20 días al mes. De los últimos 15 días, faltó el registro en {faltas} días. ¡Ponete al día para no perder el beneficio!"
-                    ).format(faltas=faltas)
-                    await context.bot.send_message(chat_id=user_id, text=msg_aviso, parse_mode="Markdown")
+            es_gratuito = (estado_raw == "0")
 
-            if es_dia_20:
-                inicio_check = hoy - timedelta(days=29)
-                fin_check = hoy
-                registros_u = obtener_registros_usuario(user_id)
-                dias_validos = evaluar_dias_validos(registros_u, inicio_check, fin_check)
-                
+            if es_dia_2:
+                ult_mes_ant = hoy.replace(day=1) - timedelta(days=1)
+                ini_q1 = ult_mes_ant.replace(day=1)
+                fin_q1 = ult_mes_ant.replace(day=15)
+                ini_q2 = ult_mes_ant.replace(day=16)
+                fin_q2 = ult_mes_ant
+                registros_u = await asyncio.to_thread(obtener_registros_usuario, user_id)
+                d_q1 = evaluar_dias_validos(registros_u, ini_q1, fin_q1)
+                d_q2 = evaluar_dias_validos(registros_u, ini_q2, fin_q2)
+                if es_gratuito and (d_q1 < 12 or d_q2 < 12):
+                    falt_q1 = max(0, 12 - d_q1)
+                    falt_q2 = max(0, 12 - d_q2)
+                    msg_d2 = (
+                        f"⚠️ **Aviso previo al cierre (Día 5):**\n\n"
+                        f"Revisamos tus registros del mes pasado: completaste `{d_q1}/12` días en la 1.ª quincena y `{d_q2}/12` en la 2.ª quincena "
+                        f"(te faltan `{falt_q1 + falt_q2}` días en total).\n"
+                        f"Tenés tiempo hasta el **día 5** para cargar los días faltantes y mantener tu **Plan Básico Gratuito**."
+                    )
+                    await context.bot.send_message(chat_id=user_id, text=msg_d2, parse_mode="Markdown")
+                elif not es_gratuito and (d_q1 + d_q2) < 10:
+                    msg_d2_pago = (
+                        f"ℹ️ **Aviso previo al resumen mensual (Día 5):**\n\n"
+                        f"Llevás `{d_q1 + d_q2}` días válidos registrados del mes pasado (se requieren al menos 10). "
+                        f"Si no completás tus registros antes del día 5, no se podrá emitir tu resumen mensual automático."
+                    )
+                    await context.bot.send_message(chat_id=user_id, text=msg_d2_pago, parse_mode="Markdown")
+
+            if es_dia_20 and es_gratuito:
+                ini_q1_act = hoy.replace(day=1)
+                fin_q1_act = hoy.replace(day=15)
+                registros_u = await asyncio.to_thread(obtener_registros_usuario, user_id)
+                d_q1_act = evaluar_dias_validos(registros_u, ini_q1_act, fin_q1_act)
+                if d_q1_act < 12:
+                    msg_d20 = (
+                        f"⚠️ **Preaviso de constancia (Plan Gratuito):**\n\n"
+                        f"En la primera quincena de este mes registraste `{d_q1_act}/12` días válidos. "
+                        f"Recordá completar los días pendientes antes del día 5 del mes próximo para conservar tu beneficio gratuito."
+                    )
+                    await context.bot.send_message(chat_id=user_id, text=msg_d20, parse_mode="Markdown")
+
+            if es_dia_5 and es_gratuito:
+                ult_mes_ant = hoy.replace(day=1) - timedelta(days=1)
+                ini_q1 = ult_mes_ant.replace(day=1)
+                fin_q1 = ult_mes_ant.replace(day=15)
+                ini_q2 = ult_mes_ant.replace(day=16)
+                fin_q2 = ult_mes_ant
+                registros_u = await asyncio.to_thread(obtener_registros_usuario, user_id)
+                d_q1 = evaluar_dias_validos(registros_u, ini_q1, fin_q1)
+                d_q2 = evaluar_dias_validos(registros_u, ini_q2, fin_q2)
+                dias_validos = d_q1 + d_q2
+
                 promedio_irreal = False
                 promedio_calorico = 0
                 if dias_validos > 0:
                     calorias_totales = sum(
-                        float(r.get("Calorías (kcal)", r.get("Calorias", 0))) 
-                        for r in registros_u 
-                        if r.get("Fecha") and inicio_check <= datetime.strptime(r["Fecha"].strip(), "%Y-%m-%d").date() <= fin_check and float(r.get("Calorías (kcal)", r.get("Calorias", 0))) > 0
+                        float(r.get("Calorías (kcal)", r.get("Calorias", 0)))
+                        for r in registros_u
+                        if r.get("Fecha") and ini_q1 <= datetime.strptime(r["Fecha"].strip(), "%Y-%m-%d").date() <= fin_q2 and float(r.get("Calorías (kcal)", r.get("Calorias", 0))) > 0
                     )
                     promedio_calorico = calorias_totales / dias_validos
                     if promedio_calorico < 1000 or promedio_calorico > 4000:
                         promedio_irreal = True
-                
-                if dias_validos < 20 or promedio_irreal:
-                    
-                    # --- NUEVO: LLAMADO A LA FUNCIÓN DE PERDÓN ---
+
+                if d_q1 < 12 or d_q2 < 12 or promedio_irreal:
                     fecha_alta_usuario = u.get("Fecha Alta", "")
                     tiene_perdon = evaluar_perdon_alta(fecha_alta_usuario, hoy)
-                    
-                    # Si el usuario hace trampa con calorías irreales, NO hay perdón. 
-                    # Si no llegó a los 20 días pero es su primer mes (tiene_perdon = True), lo salvamos.
                     if promedio_irreal or not tiene_perdon:
-                        actualizar_estado_usuario(str(user_id), "3")
-                        
+                        await asyncio.to_thread(actualizar_estado_usuario, str(user_id), "3")
                         _, dias_en_mes = calendar.monthrange(hoy.year, hoy.month)
-                        dias_restantes = dias_en_mes - hoy.day 
-                        precio_base_estrellas = obtener_precio_plan_mensual() if 'obtener_precio_plan_mensual' in globals() else 100
-                        estrellas_prorrateadas = int(round((precio_base_estrellas / dias_en_mes) * dias_restantes))
-                        costo_usd_prorrateado = estrellas_prorrateadas * 0.02
-                        
+                        dias_restantes = dias_en_mes - hoy.day
+                        info_r = obtener_datos_rescate_basico(hoy.day)
+                        estrellas_prorrateadas = info_r["estrellas"]
                         if 'facturar_saldo_del_mes' in globals():
                             await facturar_saldo_del_mes(context, user_id, dias_restantes, estrellas_prorrateadas)
-                        
-                        if promedio_irreal and dias_validos >= 20:
-                            msg_fin = traducciones.get(
-                                "08_notif_freemium_fin20_irreal",
-                                "❌ **Seguimiento pausado.**\n\nHemos detectado un patrón de registros anómalos o irreales en tus ingestas (promedio diario de `{promedio_calorico:.0f} kcal`, fuera del rango vital permitido). Tu plan gratuito ha sido cancelado para mantener la integridad del sistema.\n\nPara reactivarlo y usar el bot sin interrupciones hasta fin de mes, hemos emitido una factura proporcional por los días restantes (aprox. {costo_usd} USD / {estrellas} ⭐️)."
-                            ).format(
-                                promedio_calorico=promedio_calorico,
-                                costo_usd=f"{costo_usd_prorrateado:.2f}", 
-                                estrellas=estrellas_prorrateadas
-                            ).replace('\\n', '\n')
-                        else:
-                            msg_fin = traducciones.get(
-                                "08_notif_freemium_fin20",
-                                "❌ **Período de prueba finalizado.**\nNo alcanzaste el objetivo mínimo de constancia (20 días) para mantener la cuenta gratuita y el seguimiento fue pausado.\n\nPara reactivarlo y usar el bot sin interrupciones hasta fin de mes, hemos emitido una factura proporcional por los días restantes (aprox. {costo_usd} USD / {estrellas} ⭐️).\n\nA fin de mes podrás elegir tu plan definitivo."
-                            ).format(
-                                costo_usd=f"{costo_usd_prorrateado:.2f}", 
-                                estrellas=estrellas_prorrateadas
-                            ).replace('\\n', '\n') 
-    
+                        msg_fin = (
+                            f"❌ **Plan gratuito finalizado.**\n\n"
+                            f"En el mes anterior no se alcanzó el mínimo de 12 días por quincena (`{d_q1}/12` y `{d_q2}/12`) "
+                            f"o se detectaron registros fuera de rango.\n"
+                            f"Para continuar usando **IA NutriBot**, aboná la factura del Plan Básico (`{estrellas_prorrateadas} ⭐`) que te enviamos arriba. "
+                            f"Al mes siguiente podrás elegir cualquier otro plan desde `/planes`."
+                        )
                         await context.bot.send_message(chat_id=user_id, text=msg_fin, parse_mode="Markdown")
                     else:
-                        logger.info(f"El usuario {user_id} no llegó a los 20 días, pero se le aplica el perdón por ser usuario nuevo (alta en los últimos 30 días).")
-                    
-                    continue # Pasa al siguiente usuario
+                        logger.info(f"Usuario {user_id} perdonado en auditoría del día 5 por ser usuario nuevo (<30 días).")
+                    continue
                     
             if es_lunes_manana:
                 await _validar_peso_mes_actual(context=context, user_id=user_id)
@@ -3438,14 +3570,14 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
                         fin_rango = (ahora_ts.floor('D') - pd.Timedelta(seconds=1)).date()
                         etiqueta_periodo = traducciones.get("08_notif_etiqueta_semana", "Semana Anterior (Lunes a Domingo)")
 
-                        txt_resumen, m = _generar_texto_resumen_semanal(user_id, inicio_rango, fin_rango, etiqueta_periodo)
+                        txt_resumen, m = await asyncio.to_thread(_generar_texto_resumen_semanal, user_id, inicio_rango, fin_rango, etiqueta_periodo)
 
                         if txt_resumen and m:
                             await context.bot.send_message(chat_id=int(user_id), text=txt_resumen, parse_mode="Markdown")
                             logger.info(f"Resumen semanal enviado exitosamente a {user_id}")
 
                         if index < len(registros_usuarios) - 1:
-                            await asyncio.sleep(60)
+                            await asyncio.sleep(1.5)
                     except Exception as e_ia:
                         logger.error(f"Error generando resumen semanal para {user_id}: {e_ia}")
 
@@ -3482,12 +3614,12 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
                             logger.info(f"Informe automático en PDF del período {mes_target_str} enviado exitosamente a {user_id}")
 
                         if index < len(registros_usuarios) - 1:
-                            await asyncio.sleep(60)
+                            await asyncio.sleep(1.5)
 
                     except Exception as e_mensual:
                         logger.error(f"Error generando informe automático en PDF para {user_id}: {e_mensual}", exc_info=True)
 
-            registros_comidas = obtener_registros_usuario(user_id)
+            registros_comidas = await asyncio.to_thread(obtener_registros_usuario, user_id)
 
             comidas_anteayer = set()
             comidas_ayer = set()
@@ -3830,48 +3962,7 @@ async def ing_recibir_ocupacion(update: Update, context: ContextTypes.DEFAULT_TY
     await query.edit_message_text(txt_peso, parse_mode="Markdown")
     return ING_PESO
 
-# =========================================================================================================================================
-#                       FUNCIONES DE PREVENTA Y CAPTURA DE CURIOSOS (HASTA EL 15 DE NOVIEMBRE)
-# =========================================================================================================================================
-
-async def cmd_ingreso_start_inicio(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """
-    Versión temporal de /alta hasta el 15 de noviembre.
-    Si vos (ADMIN_USER_ID) o un usuario ya registrado entran, los deja pasar a cmd_ingreso_start_15.
-    Si es un curioso nuevo, lo guarda en Supabase y le muestra el cartel de expectativa.
-    """
-    user = update.effective_user
-    user_id = user.id
-    nombre_tg = user.first_name or ""
-    username_tg = f"@{user.username}" if user.username else ""
-
-    # 1. Si sos vos (el Administrador) o alguien que ya tiene cuenta en pruebas, pasa directo sin bloqueo
-    #estado_usr = _verificar_estado_usuario_en_hoja(user_id)
-    #if es_administrador(user_id) or estado_usr is not None:
-    #    return await cmd_ingreso_start(update, context)
-
-    # 2. Capturamos al curioso en segundo plano sin frenar el bot
-    await asyncio.to_thread(registrar_curioso_preventa_db, user_id, nombre_tg, username_tg, "cmd_alta")
-
-    # 3. Mostramos el cartel de intriga estilo Hitchcock
-    idioma_detectado = obtener_idioma_usuario(user_id) or 'es'
-    traducciones = obtener_traducciones_db(idioma_detectado) or {}
-
-    cartel_preventa = traducciones.get(
-        "09_ing_cartel_preventa_15nov",
-        "⏳ **¡Te adelantaste al gran estreno de IA NutriBot!**\n\n"
-        "Nos encanta tu entusiasmo. Estamos calibrando los últimos detalles de nuestros motores de Inteligencia Artificial y **te esperamos con ansias el día 15 de noviembre**, fecha en la que se habilitará el comando `/alta` para todo el mundo.\n\n"
-        "✅ **¡Ya reservamos tu lugar!** Tu acceso quedó registrado en nuestra lista de espera prioritaria.\n\n"
-        "📌 **Un consejo importante:** No borres este chat. Dejalo acá en tu Telegram, así el **15 de noviembre** te avisamos por acá mismo apenas se abran las puertas para que crees tu perfil 100% anónimo (sin tarjetas ni correos).\n\n"
-        "🌐 Mientras tanto, podés seguir espiando todos los secretos en:\n"
-        "👉 www.ianutribot.com"
-    ).replace('\\n', '\n')
-
-    await update.message.reply_text(cartel_preventa, parse_mode="Markdown")
-    return ConversationHandler.END
-
-#==================================================================================================================================================
-
+@requiere_registro
 async def cmd_ingreso_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     idioma_detectado = obtener_idioma_usuario(user_id) or 'es'
@@ -3907,7 +3998,7 @@ async def cmd_ingreso_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     btn_terminos_text = traducciones.get('09_btn_aceptar_terminos', "✅ Leer y Aceptar Términos")
     
-    url_webapp = f"https://ianutribot.com/terminos?user_id={user_id}"
+    url_webapp = f"{WEB_BASE_URL}/terminos?user_id={user_id}"
     
     # IMPORTANTE: ReplyKeyboardMarkup permite que tg.sendData() vuelva al bot automáticamente
     keyboard = ReplyKeyboardMarkup(
@@ -4232,8 +4323,10 @@ async def ing_recibir_altura(update: Update, context: ContextTypes.DEFAULT_TYPE)
         # NUEVO: Agregamos el aviso corto del plan gratuito a continuación
         aviso_plan_corto = traducciones.get(
             '09_ing_aviso_plan_gratuito',
-            "\n\n🎁 **Tu Plan Actual: Gratuito**\n"
-            "Para conservar este beneficio, tu único compromiso es la constancia: debés registrar tus ingestas un mínimo de **12 días por quincena** (tenés 3 días libres). Si acumulás 4 días de inactividad, el plan gratuito se desactiva."
+            "\n\n🎁 **Tu Plan Actual: Plan Básico Gratuito**\n"
+            "Incluye hasta **10 fotos** y **20 consultas de texto/audio con IA por día** (si superás el límite diario, podés seguir registrando en modo manual hasta el día siguiente sin suspensión).\n"
+            "• Para conservar el beneficio gratuito debés registrar al menos **12 días por quincena**.\n"
+            "• Si querés ampliar tu plan o cambiar de modalidad, podés elegirlo en `/planes` antes del día 5 (fecha de facturación)."
         ).replace('\\n', '\n')
 
         mensaje_final_completo = resumen_plantilla + aviso_plan_corto + aviso_medico_alta
@@ -4393,6 +4486,8 @@ async def cmd_perfil(update: Update, context: ContextTypes.DEFAULT_TYPE):
         lbl_ritmo = traducciones.get('09_perfil_lbl_ritmo', 'Ritmo')
         lbl_idioma = traducciones.get('09_perfil_lbl_idioma', 'Idioma')
         lbl_prof = traducciones.get('09_perfil_lbl_profesional', 'Profesional')
+        es_adulto = True
+        is_fem = False
 
         if perfil_completo:
             peso = parse_raw_val(perfil_completo.get('PESO', perfil_completo.get('Peso', 0)))
@@ -4462,7 +4557,7 @@ async def cmd_perfil(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"{alerta_medidas}"
             )
         else:
-            txt_perfil = traducciones.get('09_perfil_no_registrado', "👤 **Perfil no registrado para este mes.** Podés cargar tu peso ejecutando:\n`/peso 82.5`")
+            txt_perfil = traducciones.get('09_perfil_no_registrado', "👤 **Perfil no registrado para este mes.** Podés cargar tu peso tocando el botón **⚖️ Peso** aquí abajo.")
 
         # Botonera clara con Ícono + Nombre traducido
         keyboard = [
@@ -4493,7 +4588,8 @@ async def cmd_perfil(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ])
         markup = InlineKeyboardMarkup(keyboard)
 
-        await update.message.reply_text(txt_perfil.replace('\\n', '\n'), reply_markup=markup, parse_mode="Markdown")
+        m_env = await update.message.reply_text(txt_perfil.replace('\\n', '\n'), reply_markup=markup, parse_mode="Markdown")
+        context.user_data['last_menu_msg_id'] = m_env.message_id
 
     except Exception as e:
         logger.error(f"Error al consultar perfil: {e}")
@@ -4501,6 +4597,16 @@ async def cmd_perfil(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(txt_err_read, parse_mode="Markdown")
         
 async def cmd_cancelar_conversacion(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    chat_id = update.effective_chat.id if update.effective_chat else None
+    for k_task in ('foto_animacion_task', 'foto_analisis_task'):
+        t_pend = context.user_data.pop(k_task, None)
+        if t_pend and not t_pend.done():
+            t_pend.cancel()
+    msg_foto_id = context.user_data.pop('foto_msg_espera_id', None)
+    if msg_foto_id and chat_id:
+        try: await context.bot.delete_message(chat_id=chat_id, message_id=msg_foto_id)
+        except Exception: pass
+
     await limpiar_teclado_anterior(update, context)
     context.user_data.clear()
     
@@ -4532,133 +4638,173 @@ def actualizar_ritmo_usuario(user_id, nuevo_ritmo):
         logger.error(f"Error al actualizar ritmo para {user_id}: {e}")
 
 def actualizar_idioma_usuario(user_id, nuevo_idioma):
+    conn, cur = None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
         cur.execute('UPDATE "Usuarios" SET "Idioma" = %s WHERE "User ID" = %s', (str(nuevo_idioma), str(user_id)))
         conn.commit()
-        cur.close()
-        conn.close()
+        limpiar_cache_traducciones()
     except Exception as e:
         logger.error(f"Error al actualizar idioma para {user_id}: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
 
 async def callback_handler_editar_perfil(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    
-    # Evita que el botón se quede cargando en Telegram
     await query.answer()
-    
+
     user_id = str(query.from_user.id)
+    chat_id = query.message.chat_id if query.message else None
     data = query.data
-    
-    # Recuperamos las traducciones del usuario con la función correcta
+
     idioma = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(idioma) or {}
 
-    # 1. Agrupamos TODOS los botones biométricos para aplicarles el mismo candado
+    # 0. Al tocar cualquier botón de perfil, anulamos siempre cualquier carga de texto pendiente
+    teclas_pendientes = [
+        'awaiting_edit_perfil_peso', 'awaiting_edit_perfil_altura', 'awaiting_edit_perfil_cintura',
+        'awaiting_edit_perfil_cuello', 'awaiting_edit_perfil_cadera', 'awaiting_edit_perfil_nombre',
+        'awaiting_edit_perfil_edad', 'awaiting_edit_perfil_sexo', 'awaiting_edit_perfil_actividad',
+        'awaiting_edit_perfil_objetivo', 'awaiting_edit_perfil_ritmo', 'awaiting_edit_perfil_idioma',
+        'awaiting_edit_perfil_prof'
+    ]
+    for key in teclas_pendientes:
+        context.user_data.pop(key, None)
+
+    msg_prev_id = context.user_data.pop('msg_solicitud_perfil_id', None)
+    if msg_prev_id and chat_id:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=msg_prev_id)
+        except Exception:
+            pass
+
+    # --- Selección directa de RITMO por botón ---
+    if data.startswith("set_ritmo_"):
+        nuevo_ritmo = data.replace("set_ritmo_", "").strip().lower()
+        if nuevo_ritmo not in ["tranquilo", "moderado", "intenso"]:
+            nuevo_ritmo = "moderado"
+        await asyncio.to_thread(actualizar_ritmo_usuario, user_id, nuevo_ritmo)
+
+        ahora = obtener_ahora_arg()
+        mes_actual = ahora.strftime("%Y-%m")
+        txt_ok = traducciones.get("07_bot_ritmo_actualizado", "✅ Ritmo actualizado a `{nuevo_val}`.").replace("{nuevo_val}", nuevo_ritmo.capitalize())
+        try:
+            perfil = await asyncio.to_thread(obtener_datos_completos_usuario, user_id, mes_target=mes_actual)
+            if perfil:
+                peso = parse_raw_val(perfil.get('PESO', perfil.get('Peso', 0)))
+                altura = parse_raw_val(perfil.get('ALTURA', perfil.get('Altura', 0)))
+                edad = parse_raw_val(perfil.get('EDAD', perfil.get('Edad', 0)))
+                genero = str(perfil.get('GENERO', perfil.get('Sexo', 'M')))
+                ocupacion = parse_raw_val(perfil.get('ocupacion', perfil.get('OCUPACION', 1.375)))
+                if ocupacion > 10: ocupacion /= 1000.0
+                cadera = perfil.get('cadera_cm', 0.0)
+                tmb, get_val = calcular_tmb_y_get(peso, altura, int(edad), genero, ocupacion, cadera_cm=cadera)
+                peso_ideal = calcular_peso_ideal(genero, altura, edad=int(edad))
+                peso_etapa = calcular_peso_etapa(peso, peso_ideal, nuevo_ritmo)
+                txt_recalc_ritmo = traducciones.get(
+                    "06_bot_ritmo_metricas_recalculadas",
+                    "\n\n🔄 **Nuevas métricas calculadas:**\n"
+                    "• TMB (Metabolismo Basal): `{tmb:.0f} kcal/día`\n"
+                    "• GET (Gasto Energético): `{get_val:.0f} kcal/día`\n"
+                    "• Meta / Peso Etapa: `{peso_etapa:.1f} kg`"
+                ).format(tmb=tmb, get_val=get_val, peso_etapa=peso_etapa)
+                txt_ok += txt_recalc_ritmo
+        except Exception as e:
+            logger.error(f"Error recalculando métricas tras cambio de ritmo para {user_id}: {e}")
+
+        await query.edit_message_text(txt_ok.replace('\\n', '\n'), parse_mode="Markdown")
+        return
+
+    # --- Selección directa de IDIOMA por botón ---
+    if data.startswith("set_lang_"):
+        nuevo_idioma = data.replace("set_lang_", "").strip().lower()
+        await asyncio.to_thread(actualizar_idioma_usuario, user_id, nuevo_idioma)
+        trad_nueva = obtener_traducciones_db(nuevo_idioma) or {}
+        tpl_ok = trad_nueva.get("07_bot_idioma_actualizado", "✅ Idioma actualizado a `{nuevo_val}`.")
+        txt_ok = re.sub(r'\{nuevo_val(?::[^}]*)?\}', nuevo_idioma.upper(), str(tpl_ok)).replace('\\n', '\n')
+        await query.edit_message_text(txt_ok, parse_mode="Markdown")
+        return
+
+    # 1. Botones biométricos (candado del día 6 al 24)
     botones_biometricos = [
-        "edit_perfil_peso", "edit_perfil_altura", 
+        "edit_perfil_peso", "edit_perfil_altura",
         "edit_perfil_cintura", "edit_perfil_cuello", "edit_perfil_cadera"
     ]
-    
+
     if data in botones_biometricos:
         ahora = obtener_ahora_arg()
-        
-        # --- BLOQUEO TEMPORAL: Congelamos el perfil físico del día 6 al 24 ---
         if 5 < ahora.day < 25:
             mes_actual = ahora.strftime("%Y-%m")
             perfil = obtener_perfil_usuario(user_id, mes_target=mes_actual)
             fecha_act = str(perfil.get('Fecha_Actualizacion', '')).strip() if perfil else ''
-            
             if fecha_act and fecha_act != 'S/D':
                 msg_bloqueo = traducciones.get('09_perfil_biometria_bloqueada', "⏳ Los datos biométricos ya están calibrados para este ciclo. Podrás actualizarlos a partir del día 25.")
                 await query.message.reply_text(msg_bloqueo, parse_mode="Markdown")
                 return
 
-        # Si pasa el candado, vemos qué botón específico tocó para pedirle el dato
         if data == "edit_perfil_peso":
             context.user_data['awaiting_edit_perfil_peso'] = True
             msg = await query.message.reply_text(traducciones.get('09_solic_peso', "⚖️ Por favor, ingresá tu nuevo peso en kg (ej: `78.5`):"), parse_mode="Markdown")
             context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-            
         elif data == "edit_perfil_altura":
             context.user_data['awaiting_edit_perfil_altura'] = True
             msg = await query.message.reply_text(traducciones.get('09_solic_altura', "📏 Por favor, ingresá tu nueva altura en cm (ej: `175`):"), parse_mode="Markdown")
             context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-            
         elif data == "edit_perfil_cintura":
             context.user_data['awaiting_edit_perfil_cintura'] = True
             msg = await query.message.reply_text(traducciones.get('09_solic_cintura', "📏 Por favor, ingresá el nuevo perímetro de tu cintura en cm (ej: `84`):"), parse_mode="Markdown")
             context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-            
         elif data == "edit_perfil_cuello":
             context.user_data['awaiting_edit_perfil_cuello'] = True
             msg = await query.message.reply_text(traducciones.get('09_solic_cuello', "📐 Por favor, ingresá el nuevo perímetro de tu cuello en cm (ej: `37`):"), parse_mode="Markdown")
             context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-            
         elif data == "edit_perfil_cadera":
             context.user_data['awaiting_edit_perfil_cadera'] = True
             msg = await query.message.reply_text(traducciones.get('09_solic_cadera', "📐 Por favor, ingresá el nuevo perímetro de tu cadera en cm (ej: `104`):"), parse_mode="Markdown")
             context.user_data['msg_solicitud_perfil_id'] = msg.message_id
 
-    # 2. Los demás campos del perfil (Variables que NO afectan el cálculo matemático biométrico del mes)
+    # 2. Botones de Ritmo (muestra botonera interactiva)
+    elif data == "edit_perfil_ritmo":
+        btn_r1 = traducciones.get('09_btn_ritmo_tranquilo', "🟢 Tranquilo / Lento")
+        btn_r2 = traducciones.get('09_btn_ritmo_moderado', "🟡 Moderado")
+        btn_r3 = traducciones.get('09_btn_ritmo_intenso', "🔴 Intenso / Rápido")
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton(btn_r1, callback_data="set_ritmo_tranquilo")],
+            [InlineKeyboardButton(btn_r2, callback_data="set_ritmo_moderado")],
+            [InlineKeyboardButton(btn_r3, callback_data="set_ritmo_intenso")]
+        ])
+        txt_ritmo = traducciones.get("09_ing_selecciona_ritmo", "🎯 Seleccioná tu **ritmo deseado**:").replace('\\n', '\n')
+        msg = await query.message.reply_text(txt_ritmo, reply_markup=keyboard, parse_mode="Markdown")
+        context.user_data['msg_solicitud_perfil_id'] = msg.message_id
+
+    # 3. Botones de Idioma (muestra botonera dinámica desde tabla multi)
+    elif data == "edit_perfil_idioma":
+        idiomas_disp = await obtener_idiomas_disponibles_db()
+        b_list = [[InlineKeyboardButton(f"{item['bandera']} {item['nombre']}", callback_data=f"set_lang_{item['codigo']}")] for item in idiomas_disp]
+        txt_idioma = traducciones.get("09_ing_selecciona_idioma", "🌐 Seleccioná tu **idioma preferido**:").replace('\\n', '\n')
+        msg = await query.message.reply_text(txt_idioma, reply_markup=InlineKeyboardMarkup(b_list), parse_mode="Markdown")
+        context.user_data['msg_solicitud_perfil_id'] = msg.message_id
+
+    # 4. Campos de texto libre (Nombre y Profesional)
     elif data == "edit_perfil_nombre":
         context.user_data['awaiting_edit_perfil_nombre'] = True
         msg = await query.message.reply_text(traducciones.get('09_solic_nombre', "👤 Por favor, ingresá tu nombre o apodo:"), parse_mode="Markdown")
         context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-        
-    elif data == "edit_perfil_edad":
-        context.user_data['awaiting_edit_perfil_edad'] = True
-        msg = await query.message.reply_text(traducciones.get('09_solic_edad', "🎂 Por favor, ingresá tu edad en años (ej: `35`):"), parse_mode="Markdown")
-        context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-        
-    elif data == "edit_perfil_sexo":
-        context.user_data['awaiting_edit_perfil_sexo'] = True
-        msg = await query.message.reply_text(traducciones.get('09_solic_sexo', "🚻 Por favor, ingresá tu sexo biológico (M para masculino, F para femenino):"), parse_mode="Markdown")
-        context.user_data['msg_solicitud_perfil_id'] = msg.message_id
 
-    elif data == "edit_perfil_actividad":
-        context.user_data['awaiting_edit_perfil_actividad'] = True
-        msg = await query.message.reply_text(traducciones.get('09_solic_actividad', "🏃‍♂️ Por favor, seleccioná tu nivel de actividad (1: Sedentario, 2: Ligero, 3: Moderado, 4: Activo, 5: Muy activo):"), parse_mode="Markdown")
-        context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-
-    elif data == "edit_perfil_objetivo":
-        context.user_data['awaiting_edit_perfil_objetivo'] = True
-        msg = await query.message.reply_text(traducciones.get('09_solic_objetivo', "🎯 Por favor, ingresá tu objetivo (1: Bajar, 2: Mantener, 3: Subir):"), parse_mode="Markdown")
-        context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-
-    elif data == "edit_perfil_ritmo":
-        context.user_data['awaiting_edit_perfil_ritmo'] = True
-        msg = await query.message.reply_text(traducciones.get('09_solic_ritmo', "⏱ Por favor, ingresá el ritmo deseado (1: Tranquilo, 2: Moderado, 3: Intenso):"), parse_mode="Markdown")
-        context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-        
-    elif data == "edit_perfil_idioma":
-        context.user_data['awaiting_edit_perfil_idioma'] = True 
-        msg = await query.message.reply_text(traducciones.get('09_solic_idioma', "🌐 Por favor, ingresá el código de 2 letras de tu idioma (ej: ES, EN, IT):"), parse_mode="Markdown")
-        context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-        
     elif data == "edit_perfil_prof":
         context.user_data['awaiting_edit_perfil_prof'] = True
         msg = await query.message.reply_text(traducciones.get('09_solic_profesional', "🩺 Por favor, ingresá el ID de tu profesional (o 123456789 si no tenés):"), parse_mode="Markdown")
         context.user_data['msg_solicitud_perfil_id'] = msg.message_id
-        
+
     elif data == "perfil_volver":
-        # Limpiamos estados pendientes si el usuario se arrepiente y decide volver atrás
-        teclas_pendientes = [
-            'awaiting_edit_perfil_peso', 'awaiting_edit_perfil_altura', 'awaiting_edit_perfil_cintura',
-            'awaiting_edit_perfil_cuello', 'awaiting_edit_perfil_cadera', 'awaiting_edit_perfil_nombre',
-            'awaiting_edit_perfil_edad', 'awaiting_edit_perfil_sexo', 'awaiting_edit_perfil_actividad',
-            'awaiting_edit_perfil_objetivo', 'awaiting_edit_perfil_ritmo', 'awaiting_edit_perfil_idioma',
-            'awaiting_edit_perfil_prof', 'msg_solicitud_perfil_id'
-        ]
-        for key in teclas_pendientes:
-            if key in context.user_data:
-                del context.user_data[key]
-                
-        # Llamar a la función principal de perfil para refrescar la pantalla
         if 'cmd_perfil' in globals():
             await cmd_perfil(update, context)
-            
-                        
+
 #                       INICIO                        COMANDOS BIOMETRICOS                           INICIO
 # ======================================================================================================================================
 
@@ -4667,7 +4813,7 @@ async def mostrar_resumen_presion_mes(query_or_update, user_id, mes_str):
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
 
-    df_presion = obtener_datos_presion_db(user_id)
+    df_presion = await asyncio.to_thread(obtener_datos_presion_db, user_id)
     if df_presion.empty:
         txt = traducciones.get('09_presi_sin_registros_usr', "🩺 No se encontraron registros de presión para el usuario `{user_id}`.").format(user_id=user_id)
         if hasattr(query_or_update, 'edit_message_text'):
@@ -4765,8 +4911,8 @@ def generar_pdf_presion_bytes(mes_str, df_p_mes, user_id):
     body_style = ParagraphStyle('Body', parent=styles['Normal'], fontSize=9, leading=12, textColor=colors.HexColor('#1E293B'))
     header_style = ParagraphStyle('HeaderStyle', parent=styles['Normal'], fontSize=9, leading=11, textColor=colors.white, fontName='Helvetica-Bold', alignment=1)
 
-    t_titulo = traducciones.get("09_PDF_presi_titulo", f"Reporte de Presión Arterial - {mes_str}")
-    t_usr = traducciones.get("09_PDF_presi_usuario", f"<b>Usuario Telegram ID:</b> {user_id}")
+    t_titulo = traducciones.get("09_PDF_presi_titulo", "Reporte de Presión Arterial - {mes_str}").format(mes_str=mes_str)
+    t_usr = traducciones.get("09_PDF_presi_usuario", "<b>Usuario Telegram ID:</b> {user_id}").format(user_id=user_id)
 
     story = [
         Paragraph(f"<b>{t_titulo}</b>", title_style),
@@ -4862,7 +5008,7 @@ async def generar_y_enviar_pdf_presion(update: Update, context: ContextTypes.DEF
     cb_data = query.data
     mes_str = cb_data.replace("descargar_pdf_presion_", "").strip()
     
-    df_presion = obtener_datos_presion_db(user_id)
+    df_presion = await asyncio.to_thread(obtener_datos_presion_db, user_id)
     df_p_mes = df_presion[df_presion['Fecha_Dia'].str.startswith(mes_str)] if not df_presion.empty and 'Fecha_Dia' in df_presion.columns else pd.DataFrame()
     
     pdf_buffer = generar_pdf_presion_bytes(mes_str, df_p_mes, user_id)
@@ -4936,10 +5082,12 @@ async def cmd_presion_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         pulsaciones = numeros[2] if len(numeros) > 2 else None
         nota = " ".join(texto_nota).strip()
 
-        guardar_presion_db(user_id, alta, baja, pulsaciones, nota)
+        await asyncio.to_thread(guardar_presion_db, user_id, alta, baja, pulsaciones, nota)
 
-        pul_str = f" | Pulsaciones: `{pulsaciones:.0f}`" if pulsaciones is not None else ""
-        nota_str = f"\nNota: `{nota}`" if nota else ""
+        lbl_pul = traducciones.get("06_presi_lbl_pulsaciones", "Pulsaciones")
+        lbl_nota = traducciones.get("06_presi_lbl_nota", "Nota")
+        pul_str = f" | {lbl_pul}: `{pulsaciones:.0f}`" if pulsaciones is not None else ""
+        nota_str = f"\n{lbl_nota}: `{nota}`" if nota else ""
         
         # --- EL FIX DEL CARTEL ESTÁ ACÁ ---
         msg_bruto = traducciones.get('09_presi_registrada_ok', "✅ Presión registrada:\nAlta: `{alta} mmHg` | Baja: `{baja} mmHg`{pul}{nota}")
@@ -4959,147 +5107,6 @@ async def cmd_presion_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
     txt_err_formato = traducciones.get('09_presi_error_formato', "Formato incorrecto. Uso: `/presi 120,80,70, nota` o `/presi 08`")
     await update.message.reply_text(txt_err_formato, parse_mode="Markdown")
    
-@requiere_registro
-async def cmd_factor_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    user_id = update.effective_user.id
-    lang = obtener_idioma_usuario(user_id) or 'es'
-    traducciones = obtener_traducciones_db(lang) or {}
-
-    try:
-        conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        cur.execute('SELECT "profesional" FROM "Usuarios" WHERE "User ID" = %s', (str(user_id),))
-        resultado = cur.fetchone()
-        cur.close()
-        conn.close()
-
-        if resultado:
-            prof_val = str(resultado[0]).strip().lower() if resultado[0] else ""
-            if prof_val and prof_val not in ['none', 'no', 'ninguno', 'null', 'nan', '0']:
-                msg_bloqueo = traducciones.get("09_get_bloqueo_medico", "👨‍⚕️ <b>Acción denegada:</b> Tenés un profesional asignado. Por favor, contactalo directamente para realizar modificaciones en tu plan.")
-                await update.message.reply_text(msg_bloqueo, parse_mode="HTML")
-                return
-    except Exception as e:
-        logger.error(f"Error consultando profesional en /get para {user_id}: {e}")
-
-    ahora = obtener_ahora_arg()
-    
-    if ahora.day < 15:
-        txt_nodisp = traducciones.get("09_get_calibracion_no_disp", "⏳ **Calibración no disponible:** Para mantener la estabilidad de los cálculos, la calibración de gasto con reloj inteligente se habilita únicamente a partir del **día 15** de cada mes.")
-        await update.message.reply_text(txt_nodisp, parse_mode="Markdown")
-        return
-
-    mes_actual = ahora.strftime("%Y-%m")
-    info_usuario = obtener_datos_usuario_general(user_id) if 'obtener_datos_usuario_general' in globals() else obtener_perfil_usuario(user_id, mes_target=mes_actual)
-    
-    if info_usuario:
-        mes_ultimo_cambio = str(info_usuario.get('reloj_actualizado_mes', '')).strip()
-        if mes_ultimo_cambio == mes_actual:
-            txt_limite_alcanzado = traducciones.get('09_get_error_limite_mensual', "⏳ **Límite mensual alcanzado:**\n\nYa utilizaste el reloj inteligente para calibrar tu gasto este mes. Para mantener la estabilidad del plan, solo se permite un ajuste por período.")
-            await update.message.reply_text(txt_limite_alcanzado.replace('\\n', '\n'), parse_mode="Markdown")
-            return
-
-    raw_text = re.sub(r'^/(factor|fac|get)\w*(@\w+)?', '', update.message.text, flags=re.IGNORECASE).strip()
-
-    if not raw_text:
-        txt_ayuda_get = traducciones.get('09_get_ayuda_formato', "Ingresá las calorías totales que registró tu reloj en 24 horas. Ejemplo:\n\n• `/GET 2150`")
-        await update.message.reply_text(txt_ayuda_get.replace('\\n', '\n'), parse_mode="Markdown")
-        return
-
-    try:
-        calorias_reloj = float(raw_text.replace(',', '.'))
-        if not (1000 <= calorias_reloj <= 4000):
-            txt_err_real = traducciones.get("09_get_err_calorias_realistas", "⚠️ Ingresá un valor de calorías realista (entre 1000 y 4000 kcal).")
-            await update.message.reply_text(txt_err_real, parse_mode="Markdown")
-            return
-
-        perfil = obtener_perfil_usuario(user_id, mes_target=mes_actual)
-        if not perfil:
-            txt_err_perfil = traducciones.get("09_get_err_perfil_inactivo", "❌ No se encontró tu perfil activo para este mes. Registrá tu peso primero con `/peso`.")
-            await update.message.reply_text(txt_err_perfil, parse_mode="Markdown")
-            return
-
-        peso = parse_raw_val(perfil.get('PESO', perfil.get('Peso', 70)))
-        altura = parse_raw_val(perfil.get('ALTURA', perfil.get('Altura', 170)))
-        edad = parse_raw_val(perfil.get('EDAD', perfil.get('Edad', 40)))
-        genero = str(perfil.get('GENERO', perfil.get('Genero', 'masculino')))
-        factor_anterior = parse_raw_val(perfil.get('OCUPACION', perfil.get('Ocupacion', 1.375)))
-        if factor_anterior <= 0: factor_anterior = 1.375
-
-        tmb, get_anterior = calcular_tmb_y_get(peso, altura, edad, genero, actividad=factor_anterior)
-        if tmb <= 0:
-            txt_err_tmb = traducciones.get("09_get_err_tmb_base", "❌ Error al calcular la TMB base.")
-            await update.message.reply_text(txt_err_tmb, parse_mode="Markdown")
-            return
-
-        nuevo_factor = aplicar_calibracion_reloj(factor_previo=factor_anterior, get_reloj=calorias_reloj, tmb=tmb, max_variacion_pct=0.20)
-        _, get_nuevo = calcular_tmb_y_get(peso, altura, edad, genero, actividad=nuevo_factor)
-
-        aviso_tope = ""
-        factor_crudo_reloj = round(calorias_reloj / tmb, 3)
-        if abs(nuevo_factor - factor_crudo_reloj) > 0.005:
-            aviso_tope = traducciones.get("09_get_nota_seguridad_tope", "\n⚠️ *Nota de seguridad:* El valor del reloj superaba el 20% de variación respecto a tu tendencia habitual. Se aplicó el tope máximo permitido del 20%.\n").replace('\\n', '\n')
-
-        context.user_data['temp_nuevo_factor'] = nuevo_factor
-        keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("✅", callback_data="confirmar_factor_si"), InlineKeyboardButton("❌", callback_data="confirmar_factor_no")]])
-
-        msg_texto_tpl = traducciones.get("09_get_resumen_calibracion", "📊 **Calibración de Gasto Energético (Reloj):**\n\n• Calorías reportadas por el reloj: `{calorias_reloj:.0f} kcal`\n• TMB Base estimada: `{tmb:.0f} kcal`\n\n• **Gasto Diario Anterior:** `{get_anterior:.0f} kcal`\n• **Nuevo Gasto Diario Ajustado:** `{get_nuevo:.0f} kcal`\n\n{aviso_tope}¿Deseás actualizar tu gasto diario con este valor?")
-        msg_texto = msg_texto_tpl.replace("{calorias_reloj:.0f}", "{calorias_reloj}").replace("{tmb:.0f}", "{tmb}").replace("{get_anterior:.0f}", "{get_anterior}").replace("{get_nuevo:.0f}", "{get_nuevo}")
-        
-        await update.message.reply_text(msg_texto.format(calorias_reloj=f"{calorias_reloj:.0f}", tmb=f"{tmb:.0f}", get_anterior=f"{get_anterior:.0f}", get_nuevo=f"{get_nuevo:.0f}", aviso_tope=aviso_tope).replace('\\n', '\n'), reply_markup=keyboard, parse_mode="Markdown")
-
-    except ValueError:
-        txt_formato = traducciones.get("09_get_err_formato", "❌ Formato incorrecto. Ingresá un número válido. Ejemplo: `/GET 2150`")
-        await update.message.reply_text(txt_formato, parse_mode="Markdown")
-    except Exception as e:
-        logger.error(f"Error al previsualizar /factor para {user_id}: {e}")
-        txt_proc = traducciones.get("09_get_err_procesar", "⚠️ Ocurrió un error al procesar la solicitud: {e}").format(e=e)
-        await update.message.reply_text(txt_proc, parse_mode="Markdown")
-
-async def callback_confirmar_factor(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    query = update.callback_query
-    await query.answer()
-    user_id = query.from_user.id
-    lang = obtener_idioma_usuario(user_id) or 'es'
-    traducciones = obtener_traducciones_db(lang) or {}
-    data = query.data
-
-    if data == "confirmar_factor_no":
-        context.user_data.pop('temp_nuevo_factor', None)
-        txt_canc = traducciones.get("09_get_operacion_cancelada", "🚫 Operación cancelada. No se modificó tu gasto energético.")
-        await query.edit_message_text(txt_canc, parse_mode="Markdown")
-        return
-
-    if data == "confirmar_factor_si":
-        nuevo_factor_val = context.user_data.get('temp_nuevo_factor')
-        if not nuevo_factor_val:
-            txt_exp = traducciones.get("09_get_datos_expirados", "⚠️ Los datos temporales expiraron. Por favor, volvé a enviar el comando `/factor`.")
-            await query.edit_message_text(txt_exp, parse_mode="Markdown")
-            return
-
-        ahora = obtener_ahora_arg()
-        mes_actual = ahora.strftime("%Y-%m")
-
-        try:
-            guardar_ocupacion_db(user_id, nuevo_factor_val, mes_actual, reloj_actualizado=mes_actual)
-            perfil = obtener_perfil_usuario(user_id, mes_target=mes_actual)
-            peso = parse_raw_val(perfil.get('PESO', perfil.get('Peso', 70))) if perfil else 70
-            altura = parse_raw_val(perfil.get('ALTURA', perfil.get('Altura', 170))) if perfil else 170
-            edad = parse_raw_val(perfil.get('EDAD', perfil.get('Edad', 40))) if perfil else 40
-            genero = str(perfil.get('GENERO', perfil.get('Genero', 'masculino'))) if perfil else 'masculino'
-            
-            _, get_final = calcular_tmb_y_get(peso, altura, edad, genero, actividad=nuevo_factor_val)
-
-            txt_exito_tpl = traducciones.get("09_get_exito_actualizado", "✅ **¡Gasto energético actualizado con éxito!**\n\n• Nuevo Gasto Diario asignado: `{get_final:.0f} kcal`\n• Período actualizado: `{mes_actual}`\n• Estado: Calibración mensual registrada.")
-            txt_exito = txt_exito_tpl.replace("{get_final:.0f}", "{get_final}").format(get_final=f"{get_final:.0f}", mes_actual=mes_actual).replace('\\n', '\n')
-            
-            await query.edit_message_text(txt_exito, parse_mode="Markdown")
-        except Exception as e:
-            logger.error(f"Error al guardar el factor confirmado para {user_id}: {e}")
-            txt_err_db = traducciones.get("09_get_err_guardar_db", "⚠ Ocurrió un error al guardar en la base de datos: {e}").format(e=e)
-            await query.edit_message_text(txt_err_db, parse_mode="Markdown")
-        
-        context.user_data.pop('temp_nuevo_factor', None)
-        
 # ======================================================================================================================================
 #                       FINAL                        COMANDOS INGRESOS                                      FINAL
 # ======================================================================================================================================
@@ -5155,7 +5162,7 @@ def main():
         return
 
     try:
-        app_bot = ApplicationBuilder().token(TELEGRAM_TOKEN).build()
+        app_bot = ApplicationBuilder().token(TELEGRAM_TOKEN).concurrent_updates(True).build()
         job_queue = app_bot.job_queue
         tz = pytz.timezone('America/Argentina/Buenos_Aires')
 
@@ -5174,8 +5181,8 @@ def main():
             job_queue.run_monthly(
                 callback=proceso_masivo_cobros,
                 when=dt_time(hour=0, minute=5, second=0, tzinfo=tz),
-                day=1,
-                name="facturacion_masiva_dia_1"
+                day=5,
+                name="facturacion_masiva_dia_5"
             )
         else:
             print("⚠️ Warning: job_queue is not available.")
@@ -5199,6 +5206,8 @@ def main():
         app_bot.add_handler(CommandHandler(["alertas"], cmd_alertas_clinicas))
         app_bot.add_handler(CommandHandler(["epicrisis", "obrasocial"], cmd_epicrisis_inicio))
         app_bot.add_handler(CommandHandler("registrar", cmd_registrar_profesional))
+        app_bot.add_handler(CommandHandler("baja", cmd_baja_paciente))
+        app_bot.add_handler(CallbackQueryHandler(callback_baja_paciente, pattern="^baja_pac_"))
         app_bot.add_handler(CallbackQueryHandler(callback_generar_epicrisis, pattern="^epicsel_"))
        
         # =================================INGRESOS Y CONSULTAS MANUALES============================================
@@ -5209,13 +5218,12 @@ def main():
         app_bot.add_handler(CommandHandler(["dia", "diario", "d", "day"], cmd_diario))
         app_bot.add_handler(CommandHandler(["mes", "resumen", "m", "month"], cmd_resumen))
         app_bot.add_handler(CommandHandler(["planes", "plan", "plans", "pagar", "pago", "pay"], cmd_pagar))
-        
+       
         app_bot.add_handler(CommandHandler(["menu", "ingesta", "ing"], cmd_ingesta_manual))
         app_bot.add_handler(CommandHandler(["actividad", "activity"], cmd_actividad))
         app_bot.add_handler(CommandHandler(["comidas","c","meals","food"], cmd_comidas))
         app_bot.add_handler(CommandHandler(["perfil", "profile"], cmd_perfil))
         app_bot.add_handler(CommandHandler(["receta", "recipe"], cmd_cargar_receta))
-        app_bot.add_handler(CommandHandler(["get", "GET", "factor"], cmd_factor_handler))
         app_bot.add_handler(CommandHandler(["eliminar", "delete", "del"], cmd_eliminar))
         app_bot.add_handler(CommandHandler(["borracomida", "delmeal"], cmd_borrar_comida))
         app_bot.add_handler(CommandHandler(["presion", "presi", "p", "pressure"], cmd_presion_handler))  
@@ -5228,6 +5236,7 @@ def main():
 
         # =================================ADMINISTRADOR============================================
         app_bot.add_handler(CommandHandler(["bloquear", "desbloquear"], cmd_bloquear_usuario))
+        app_bot.add_handler(CommandHandler(["saldo", "balance"], cmd_saldo))
         app_bot.add_handler(CommandHandler("cobrar", cmd_forzar_cobro))
         app_bot.add_handler(CommandHandler(["descargar","bajar"], cmd_descargar))
         app_bot.add_handler(CommandHandler(["cargar","subir"], cmd_subir))
@@ -5243,9 +5252,8 @@ def main():
         app_bot.add_handler(CallbackQueryHandler(callback_handler_presion_foto, pattern="^presion_"))
         app_bot.add_handler(CallbackQueryHandler(callback_handler_presion_foto, pattern="^cancelar_presion_foto$"))
         # app_bot.add_handler(CallbackQueryHandler(ing_aceptar_terminos, pattern="^aceptar_terminos_ok$"))
-        app_bot.add_handler(CallbackQueryHandler(callback_confirmar_factor, pattern="^confirmar_factor_"))
         app_bot.add_handler(CallbackQueryHandler(generar_y_enviar_pdf_resumen, pattern="^(descargar_pdf_resumen_|pdf_mes_)"))
-        app_bot.add_handler(CallbackQueryHandler(callback_editar_valor_clinico_menu, pattern="^(edit_val_calorias|edit_val_proteinas|edit_val_peso|edit_val_volver)$"))
+        app_bot.add_handler(CallbackQueryHandler(callback_editar_valor_clinico_menu, pattern="^edit_val_"))
         
         # Enrutadores para el módulo profesional (listados, informes y edición por botones)
         app_bot.add_handler(CallbackQueryHandler(callback_enviar_informe_paciente, pattern="^enviar_inf_"))
@@ -5261,7 +5269,7 @@ def main():
         app_bot.add_handler(CallbackQueryHandler(callback_btn_guardar_registro, pattern="^confirm_save$"))        
 
         app_bot.add_handler(CallbackQueryHandler(callback_gestion_solicitud_medico, pattern="^medico_(aceptar|rechazar)_"))
-        app_bot.add_handler(CallbackQueryHandler(callback_handler_editar_perfil, pattern="^(edit_perfil_|set_ritmo_|set_ocup_|set_lang_)"))
+        app_bot.add_handler(CallbackQueryHandler(callback_handler_editar_perfil, pattern="^(edit_perfil_|set_ritmo_|set_ocup_|set_lang_|perfil_volver)"))
 
         # =================================MESSAGE HANDLERS===========================================
 

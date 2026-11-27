@@ -6,6 +6,8 @@
 #                                  https://supabase.com/dashboard/project/xsheilmjewqcvhmyqlnx/editor/17944?schema=public
 #                                  https://dashboard.uptimerobot.com/monitors
 #                                  https://ttsmaker.com/
+#                                  https://ap.www.namecheap.com/
+#                                  https://console.cloud.google.com/compute/instances?project=gen-lang-client-0889337586
 # ==============================================================================================================================================
 
 import os
@@ -99,13 +101,32 @@ MODELO_EMERGENCIA = "gemini-3.5-flash-lite"
 MODELO_FOTO_EMERGENCIA = "gemini-3.5-flash-lite"
 
 # ==========================================
+# INICIALIZACIÓN DE OPENROUTER Y MODELOS
+# ==========================================
+
+API_KEY_ROUTER = os.getenv("OPEN_ROUTER_API_KEY")
+API_KEY_GROQ = os.getenv("GROQ_API_KEY")
+
+ROUTER_FOTO = "nvidia/nemotron-3.5-super-vl:free"
+ROUTER_TEXTO = "google/gemma-4-26b-a4b:free"
+ROUTER_AYUDA = "baidu/ernie-5.5-flash-preview:free"
+ROUTER_RESPALDO = "nvidia/nemotron-3-ultra:free"
+ROUTER_AUDIO = "nvidia/nemotron-3-nano-omni:free"
+
+GROQ_MODELO_1 = "openai/gpt-oss-120b"
+GROQ_MODELO_2 = "qwen/qwen3.8-27b"
+GROQ_MODELO_3 = "openai/gpt-oss-20b"
+GROQ_MODELO_VISION = "qwen/qwen3.8-27b"
+GROQ_MODELO_WHISPER = "whisper-large-v3-turbo"
+
+# ==========================================
 # ÚNICA INSTANCIA DE FLASK PARA TODO EL BOT
 # ==========================================
 app = Flask(__name__)
 
 def run_flask():
     port = int(os.environ.get("PORT", 8080))
-    app.run(host="0.0.0.0", port=port)
+    app.run(host="0.0.0.0", port=port, threaded=True)
 
 # =====================================================================================================================================
 #                FINAL                                   CABECERA                                       FINAL
@@ -118,7 +139,7 @@ def run_flask():
 # =============================================================================================================================================
 
 def _obtener_conexion_db():
-    db_url = os.getenv("DATABASE_URL")
+    db_url = (os.getenv("DATABASE_URL") or "").replace(":5432/", ":6543/")
     if not db_url:
         raise Exception("DATABASE_URL no está configurada en las variables de entorno.")
     if "?" in db_url:
@@ -128,9 +149,16 @@ def _obtener_conexion_db():
         db_url += "?sslmode=require"
     return psycopg2.connect(db_url)
 
+_TABLAS_VERIFICADAS = set()
+_COLUMNAS_PERFIL_VERIFICADAS = set()
+
 def _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="comida"):
     conn = _obtener_conexion_db()
     cur = conn.cursor()
+
+    clave_cache = f"{tabla_nombre.lower()}:{tipo_tabla}"
+    if clave_cache in _TABLAS_VERIFICADAS:
+        return conn, cur
 
     cur.execute("""
         SELECT table_name 
@@ -279,49 +307,9 @@ def _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="comida"):
             """)
         conn.commit()
 
+    _TABLAS_VERIFICADAS.add(clave_cache)
     return conn, cur
 
-def registrar_curioso_preventa_db(user_id, nombre="", username="", origen="start"):
-    """
-    Crea la tabla 'Curiosos_Preventa' si no existe y guarda el ID del curioso.
-    Si el usuario ya estaba anotado, actualiza la fecha de su última visita sin duplicar.
-    """
-    conn = None
-    cur = None
-    try:
-        conn = _obtener_conexion_db()
-        cur = conn.cursor()
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS "Curiosos_Preventa" (
-                id SERIAL PRIMARY KEY,
-                "User ID" TEXT UNIQUE,
-                "Nombre" TEXT,
-                "Username" TEXT,
-                "Origen" TEXT,
-                "Fecha_Registro" TEXT
-            );
-        """)
-        ahora_str = obtener_ahora_arg().strftime("%Y-%m-%d %H:%M:%S")
-        cur.execute("""
-            INSERT INTO "Curiosos_Preventa" ("User ID", "Nombre", "Username", "Origen", "Fecha_Registro")
-            VALUES (%s, %s, %s, %s, %s)
-            ON CONFLICT ("User ID") DO UPDATE SET
-                "Origen" = EXCLUDED."Origen",
-                "Fecha_Registro" = EXCLUDED."Fecha_Registro";
-        """, (str(user_id).strip(), str(nombre or ""), str(username or ""), str(origen), ahora_str))
-        conn.commit()
-    except Exception as e:
-        if conn:
-            conn.rollback()
-        logger.error(f"Error guardando curioso {user_id} en preventa: {e}")
-    finally:
-        if cur:
-            try: cur.close()
-            except: pass
-        if conn:
-            try: conn.close()
-            except: pass
-            
 #              INICIO                           FUNCIONES CENTRALES DE ESCRITURA 
 # =============================================================================================================================================
 
@@ -397,8 +385,10 @@ def _core_guardar_perfil_db(user_id, mes, datos_perfil: dict):
     cur = None
     try:
         conn, cur = _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="perfil")
-        cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
-        conn.commit()
+        if tabla_nombre not in _COLUMNAS_PERFIL_VERIFICADAS:
+            cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
+            conn.commit()
+            _COLUMNAS_PERFIL_VERIFICADAS.add(tabla_nombre)
 
         # Obtenemos el nombre real de la tabla por si en Supabase quedó con mayúsculas/minúsculas distintas
         cur.execute("""
@@ -501,8 +491,10 @@ def guardar_perfil_db(user_id, peso, mes=None, edad=None, altura=None, genero=No
     try:
         tabla_nombre = f"Perfil_{user_id}"
         conn, cur = _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="perfil")
-        cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
-        conn.commit()
+        if tabla_nombre not in _COLUMNAS_PERFIL_VERIFICADAS:
+            cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
+            conn.commit()
+            _COLUMNAS_PERFIL_VERIFICADAS.add(tabla_nombre)
 
         cur.execute("""
             SELECT table_name FROM information_schema.tables 
@@ -592,7 +584,7 @@ def guardar_perfil_db(user_id, peso, mes=None, edad=None, altura=None, genero=No
 
     except Exception as e_save:
         logger.error(f"Error guardando peso en Supabase para {user_id}: {e_save}")
-        return {"error": True, "mensaje": f"❌ Error al grabar en la base de datos: {e_save}"}
+        return {"error": True, "mensaje": formatear_seguro(msg_t("03_bot_err_grabar_db", "❌ Error al grabar en la base de datos: {e}"), e=e_save)}
         
 def _core_guardar_usuario_db(user_id, campos_a_actualizar: dict):
     """
@@ -617,6 +609,7 @@ def _core_guardar_usuario_db(user_id, campos_a_actualizar: dict):
         
         cur.execute(query, tuple(valores))
         conn.commit()
+        _CACHE_IDIOMA_USUARIO.pop(user_id_str, None)
         return True
     except Exception as e:
         if conn:
@@ -632,84 +625,8 @@ def _core_guardar_usuario_db(user_id, campos_a_actualizar: dict):
             except: pass
 
 
-def _core_guardar_perfil_db(user_id, mes, datos_perfil: dict):
-    """
-    Inserta o actualiza registros en la tabla Perfil_<user_id> en Supabase.
-    """
-    tabla_nombre = f"Perfil_{user_id}"
-    conn = None
-    cur = None
-    try:
-        conn, cur = _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="perfil")
-        cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
-        conn.commit()
 
-        # Obtenemos el nombre real de la tabla por si en Supabase quedó con mayúsculas/minúsculas distintas
-        cur.execute("""
-            SELECT table_name FROM information_schema.tables 
-            WHERE table_schema = 'public' AND LOWER(table_name) = LOWER(%s)
-        """, (tabla_nombre,))
-        row_t = cur.fetchone()
-        tabla_real = row_t[0] if row_t else tabla_nombre
 
-        cur.execute(f'SELECT id FROM "{tabla_real}" WHERE TRIM("MES") = %s ORDER BY id DESC LIMIT 1', (str(mes).strip(),))
-        fila_existente = cur.fetchone()
-
-        datos_limpios = {}
-        for k, v in datos_perfil.items():
-            if v is None or (isinstance(v, float) and pd.isna(v)):
-                datos_limpios[k] = 0.0 if k in ["PESO", "peso_actual", "ALTURA", "ocupacion"] else ""
-            else:
-                datos_limpios[k] = v
-
-        if fila_existente:
-            row_id = fila_existente[0]
-            set_clauses = []
-            valores = []
-            for col, val in datos_limpios.items():
-                set_clauses.append(f'"{col}" = %s')
-                valores.append(val)
-            
-            valores.append(row_id)
-            query = f'UPDATE "{tabla_real}" SET {", ".join(set_clauses)} WHERE id = %s'
-            cur.execute(query, tuple(valores))
-        else:
-            datos_limpios.setdefault("EDAD", "64")
-            datos_limpios.setdefault("PESO", 0.0)
-            datos_limpios.setdefault("peso_actual", 0.0)
-            datos_limpios.setdefault("ALTURA", 170.0)
-            datos_limpios.setdefault("GENERO", "M")
-            datos_limpios.setdefault("ocupacion", 1.375)
-            datos_limpios.setdefault("Fecha_Actualizacion", "")
-            datos_limpios.setdefault("Cumple", "")
-            
-            columnas = list(datos_limpios.keys())
-            columnas.append("MES")
-            
-            placeholders = ["%s"] * len(columnas)
-            cols_sql = ', '.join([f'"{c}"' for c in columnas])
-            vals_sql = ', '.join(placeholders)
-            
-            valores = [datos_limpios[k] for k in datos_limpios.keys()]
-            valores.append(str(mes).strip())
-            
-            query = f'INSERT INTO "{tabla_real}" ({cols_sql}) VALUES ({vals_sql})'
-            cur.execute(query, tuple(valores))
-
-        conn.commit()
-        return True
-    except Exception as e:
-        if conn:
-            conn.rollback()
-        logger.error(f"Error en _core_guardar_perfil_db para Perfil_{user_id}: {e}")
-        raise e
-    finally:
-        if cur:
-            try: cur.close()
-            except: pass
-        if conn:
-            try: conn.close()
-            except: pass        
 
 def obtener_valores_clinicos_profesional(user_id, mes_str):
     """Consulta la tabla Valores_Clinicos_Profesional en Supabase para un usuario y mes específico."""
@@ -802,25 +719,19 @@ def obtener_datos_usuario(user_id):
 
 def obtener_datos_completos_usuario(user_id, mes_target=None):
     datos_completos = {}
+    conn, cur = None, None
     try:
+        user_id_str = str(user_id).split('.')[0].strip()
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
         query = """
             SELECT "User ID", "Nombre", "Sexo", "cumple", "profesional", "cintura_cm", 
                    "cuello_cm", "cadera_cm", "ritmo_preferido", "Idioma" 
             FROM "Usuarios"
+            WHERE TRIM(SPLIT_PART("User ID", '.', 1)) = %s OR "User ID" = %s
+            LIMIT 1
         """
-        cur.execute(query)
-        filas = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        fila_usuario = None
-        user_id_str = str(user_id).strip()
-        for fila in filas:
-            raw_id = fila[0]
-            if raw_id and str(raw_id).split('.')[0].strip() == user_id_str:
-                fila_usuario = fila
-                break
+        cur.execute(query, (user_id_str, f"{user_id_str}.0"))
+        fila_usuario = cur.fetchone()
 
         if fila_usuario:
             datos_completos.update({
@@ -836,6 +747,13 @@ def obtener_datos_completos_usuario(user_id, mes_target=None):
             })
     except Exception as e:
         logger.error(f"Error obteniendo datos fijos de Usuarios: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
 
     perfil_mes = obtener_perfil_usuario(user_id, mes_target=mes_target)
     if perfil_mes:
@@ -850,8 +768,10 @@ def obtener_perfil_usuario(user_id, mes_target=None):
         tabla_nombre = f"Perfil_{user_id}"
         conn, cur = _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="perfil")
 
-        cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
-        conn.commit()
+        if tabla_nombre not in _COLUMNAS_PERFIL_VERIFICADAS:
+            cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
+            conn.commit()
+            _COLUMNAS_PERFIL_VERIFICADAS.add(tabla_nombre)
         
         query = f"""
             SELECT "EDAD", "PESO", "ALTURA", "GENERO", "ocupacion", "MES", "Fecha_Actualizacion", "peso_actual"
@@ -1052,8 +972,10 @@ def _garantizar_fila_mes_actual(user_id: int, ahora_dt) -> bool:
     cur = None
     try:
         conn, cur = _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="perfil")
-        cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
-        conn.commit()
+        if tabla_nombre not in _COLUMNAS_PERFIL_VERIFICADAS:
+            cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
+            conn.commit()
+            _COLUMNAS_PERFIL_VERIFICADAS.add(tabla_nombre)
         
         # Si la fila ya la generó el día 26 del mes pasado, no hace nada
         cur.execute(f'SELECT id FROM "{tabla_nombre}" WHERE "MES" = %s', (str(mes_actual_str),))
@@ -1208,38 +1130,36 @@ def eliminar_registro_por_id(user_id, item_id):
 
 def obtener_datos_usuario_general(user_id):
     """Obtiene los datos generales del usuario desde la tabla 'Usuarios'."""
+    conn, cur = None, None
     try:
+        user_id_str = str(user_id).split('.')[0].strip()
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        query = """
-            SELECT "User ID", "reloj_actualizado_mes"
-            FROM "Usuarios"
-        """
-        cur.execute(query)
-        filas = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        user_id_str = str(user_id).strip()
-        for fila in filas:
-            raw_id = fila[0]
-            if raw_id and str(raw_id).split('.')[0].strip() == user_id_str:
-                return {
-                    "user_id": fila[0],
-                    "ocupacion": 1.375,
-                    "reloj_actualizado_mes": fila[1]
-                }
+        cur.execute(
+            'SELECT "User ID", "reloj_actualizado_mes" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1',
+            (user_id_str, f"{user_id_str}.0")
+        )
+        fila = cur.fetchone()
+        if fila:
+            return {"user_id": fila[0], "ocupacion": 1.375, "reloj_actualizado_mes": fila[1]}
         return {}
     except Exception as e:
         logger.error(f"Error al obtener datos generales de usuario para {user_id}: {e}")
         return {}
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
 
 def obtener_precio_plan_mensual() -> int:
-    """Obtiene el precio en estrellas del plan base '1_mes' desde la tabla Planes en Supabase."""
+    """Obtiene el precio en estrellas del plan base 'basico_1m' desde la tabla Planes en Supabase."""
     conn = None
     cur = None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Planes", tipo_tabla="planes")
-        cur.execute('SELECT "estrellas" FROM "Planes" WHERE "plan_id" = %s', ('1_mes',))
+        cur.execute('SELECT "estrellas" FROM "Planes" WHERE "plan_id" = %s', ('basico_1m',))
         fila = cur.fetchone()
         if fila and fila[0] is not None:
             return int(fila[0])
@@ -1252,7 +1172,62 @@ def obtener_precio_plan_mensual() -> int:
         if conn:
             try: conn.close()
             except Exception: pass
-    return 250  # Valor de respaldo coherente con boton_elegir_plan
+    return 149
+
+
+def obtener_datos_rescate_basico(dia_actual: int, user_id=None, traducciones=None) -> dict:
+    """
+    Devuelve estrellas, payload y textos traducidos para los 3 tramos fijos del Plan Básico:
+    - Días 1 a 10: 149 ⭐ (mes completo en curso)
+    - Días 11 a 20: 99 ⭐ (prorrateo hasta fin de mes)
+    - Días 21 a fin de mes: 149 ⭐ (mes siguiente anticipado + días restantes bonificados)
+    """
+    if traducciones is None:
+        lang = obtener_idioma_usuario(user_id) if user_id else "es"
+        traducciones = obtener_traducciones_db(lang) or {}
+
+    def _tr(clave, default):
+        return traducciones.get(clave, default).replace("\\n", "\n")
+
+    if dia_actual <= 10:
+        return {
+            "estrellas": 149,
+            "bonificado": False,
+            "item_desc": _tr("04_rescate_t1_item_desc", "Plan Básico (mes en curso)"),
+            "inv_titulo": _tr("04_rescate_t1_inv_titulo", "Activación Plan Básico"),
+            "inv_desc": _tr("04_rescate_t1_inv_desc", "Abono mensual de 149 Estrellas para habilitar el uso completo con IA y fotos hasta fin de mes."),
+            "msg_cartel": _tr(
+                "04_rescate_t1_msg_cartel",
+                "⭐ **Reactivación de Plan Básico (149 ⭐)**\n\n"
+                "Te enviamos la factura por **149 Estrellas** para reactivar tu Plan Básico y volver a usar el bot normalmente."
+            ),
+        }
+    elif dia_actual <= 20:
+        return {
+            "estrellas": 99,
+            "bonificado": False,
+            "item_desc": _tr("04_rescate_t2_item_desc", "Plan Básico prorrateado (hasta fin de mes)"),
+            "inv_titulo": _tr("04_rescate_t2_inv_titulo", "Activación Plan Básico (Prorrateo)"),
+            "inv_desc": _tr("04_rescate_t2_inv_desc", "Abono prorrateado de 99 Estrellas para habilitar el uso con IA y fotos hasta fin de mes."),
+            "msg_cartel": _tr(
+                "04_rescate_t2_msg_cartel",
+                "⭐ **Reactivación de Plan Básico (99 ⭐)**\n\n"
+                "Te enviamos la factura prorrateada por **99 Estrellas** para reactivar tu Plan Básico hasta fin de mes."
+            ),
+        }
+    else:
+        return {
+            "estrellas": 149,
+            "bonificado": True,
+            "item_desc": _tr("04_rescate_t3_item_desc", "Plan Básico mes siguiente (+ días restantes bonificados)"),
+            "inv_titulo": _tr("04_rescate_t3_inv_titulo", "Plan Básico Anticipado (+ Días Bonificados)"),
+            "inv_desc": _tr("04_rescate_t3_inv_desc", "Abonando hoy el mes siguiente (149 Estrellas), te bonificamos gratis los días que quedan hasta fin de mes."),
+            "msg_cartel": _tr(
+                "04_rescate_t3_msg_cartel",
+                "🎁 **¡Activación con días bonificados! (149 ⭐)**\n\n"
+                "Si abonás hoy el mes siguiente por adelantado (**149 Estrellas**), reactivás tu Plan Básico ahora mismo y **te bonificamos gratis los días que quedan hasta fin de mes**."
+            ),
+        }
 
 #              INICIO                                   FUNCIONES GUARDAR                        
 # =============================================================================================================================================
@@ -1325,6 +1300,10 @@ def guardar_comida_precargada_db(user_id, fila):
         query_sel = f'SELECT "{col_nom}" FROM "{tabla_real}"'
         cur.execute(query_sel)
         codigos_existentes = set(str(f[0]).strip().upper() for f in cur.fetchall() if f[0] is not None)
+        if len(codigos_existentes) >= 30:
+            _lang_cp = obtener_idioma_usuario(user_id) or "es"
+            _trad_cp = obtener_traducciones_db(_lang_cp) or {}
+            raise ValueError(_trad_cp.get("06_bot_limite_30_comidas", "Alcanzaste el límite máximo de 30 comidas precargadas. Borrá alguna con /borracomida antes de agregar una nueva.").replace("\\n", "\n"))
 
         codigo_limpio = str(codigo_original).strip().upper()
         codigo_unico = codigo_limpio
@@ -1359,6 +1338,9 @@ def guardar_comida_precargada_db(user_id, fila):
         cur.execute(query, valores)
         conn.commit()
         return codigo_unico
+    except ValueError:
+        if conn: conn.rollback()
+        raise
     except Exception as e:
         if conn: conn.rollback()
         logger.error(f"Error al grabar Comida Precargada en Supabase (Comidas_{user_id}): {e}")
@@ -1526,36 +1508,40 @@ def verificar_limite_diario_ia(user_id, tipo="texto") -> tuple[bool, str]:
         conn, cur = _asegurar_tabla_y_conectar("Uso_IA_Diario", tipo_tabla="uso_ia")
         
  
-         # 1. Obtener el plan activo del usuario (por defecto 'basico')
+        # 1. Obtener el plan activo del usuario
         cur.execute('SELECT "plan_activo" FROM "Usuarios" WHERE "User ID" = %s', (uid,))
         fila_plan = cur.fetchone()
-        plan_activo = str(fila_plan[0]).strip().lower() if fila_plan and fila_plan[0] else "basico"
-        
-        # 2. Asignar los topes según el plan
-        if "premium" in plan_activo:
-            limite_fotos = 40
-            limite_textos = 80
-        elif "intermedio" in plan_activo:
-            limite_fotos = 20
-            limite_textos = 40
-        elif "free" in plan_activo:
-            limite_fotos = 0
-            limite_textos = 0
+        plan_raw = str(fila_plan[0]).strip().lower() if fila_plan and fila_plan[0] else "basico_1m"
+
+        # 2. Leer topes dinámicamente desde la tabla Planes (solo Básico y Sin IA tienen respaldo fijo)
+        limite_fotos, limite_textos = None, None
+        plan_activo = plan_raw
+        if any(k in plan_raw for k in ["free", "manual", "sin_ia"]):
+            plan_activo = "manual"
+            limite_fotos, limite_textos = 0, 0
         else:
-            # Plan Básico por defecto
-            limite_fotos = 10
-            limite_textos = 20
- 
+            try:
+                cur.execute('SELECT "fotos_diarias", "textos_diarios" FROM "Planes" WHERE LOWER("plan_id") = %s LIMIT 1', (plan_raw,))
+                fila_lim = cur.fetchone()
+                if fila_lim and fila_lim[0] is not None and fila_lim[1] is not None:
+                    limite_fotos, limite_textos = int(fila_lim[0]), int(fila_lim[1])
+            except Exception:
+                pass
+
+        if limite_fotos is None or limite_textos is None:
+            plan_activo = "basico"
+            limite_fotos, limite_textos = 10, 20
+
         lang = obtener_idioma_usuario(uid) or 'es'
         traducciones = obtener_traducciones_db(lang) or {}
 
-        # Si es plan Free (0 consultas de IA), frenamos acá sin tocar el contador ni alertar abuso
+        # Si es plan Manual / Sin IA (0 consultas de IA), frenamos acá sin tocar el contador ni alertar abuso
         if limite_fotos == 0 and limite_textos == 0:
             msg_free = traducciones.get(
                 "06_bot_plan_free_sin_ia",
-                "🔒 **Tu plan actual es Gratuito (Sin IA).**\n\n"
-                "Podés registrar todo de forma manual e ilimitada usando `/menu`, `/actividad`, `/presi` o tus comidas precargadas (`*CODIGO`).\n\n"
-                "⭐ Si querés analizar fotos, audios y textos con Inteligencia Artificial, elegí un plan con `/planes`."
+                "🔒 **Tu plan actual es Manual (Sin IA).**\n\n"
+                "Podés registrar todo de forma manual e ilimitada usando `/menu`, `/actividad`, `/barra`, `/presi` o tus comidas precargadas (`*CODIGO`).\n\n"
+                "⭐ Si querés analizar fotos, audios y textos con Inteligencia Artificial, consultá los planes vigentes en `/planes`."
             ).replace('\\n', '\n')
             return False, msg_free
 
@@ -1866,22 +1852,6 @@ def calcular_edad_desde_cumple(cumple_str: str) -> int:
     except Exception:
         return 64
 
-def aplicar_calibracion_reloj(factor_previo: float, get_reloj: float, tmb: float, max_variacion_pct: float = 0.10) -> float:
-    if tmb <= 0 or get_reloj <= 0:
-        return factor_previo if factor_previo and factor_previo > 0 else 1.375
-
-    factor_crudo = get_reloj / tmb
-    factor_crudo = max(1.1, min(2.0, factor_crudo))
-
-    if factor_previo and factor_previo > 0:
-        limite_inferior = factor_previo * (1.0 - max_variacion_pct)
-        limite_superior = factor_previo * (1.0 + max_variacion_pct)
-        factor_final = max(limite_inferior, min(limite_superior, factor_crudo))
-    else:
-        factor_final = factor_crudo
-
-    return round(factor_final, 4)
-        
 def _obtener_biometria_encapsulada(sexo_arg=None, altura_arg=None, peso_arg=None, edad_arg=None):
     datos = {
         "sexo": str(sexo_arg or "M").strip(),
@@ -2097,28 +2067,28 @@ def obtener_datos_presion_db(user_id):
             except: pass
         
 def obtener_ultimo_peso(user_id: int) -> dict:
+    conn, cur = None, None
     try:
+        uid_str = str(user_id).split('.')[0].strip()
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        query = """
-            SELECT "User ID", "Ultimo Mes Peso", "Notificaciones"
-            FROM "Usuarios"
-        """
-        cur.execute(query)
-        filas = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        for fila in filas:
-            raw_id = fila[0]
-            if raw_id and str(raw_id).split('.')[0].strip() == str(user_id).strip():
-                fecha_peso = fila[1]
-                if fecha_peso:
-                    return {"fecha": str(fecha_peso).strip()}
-                    
+        cur.execute(
+            'SELECT "Ultimo Mes Peso" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1',
+            (uid_str, f"{uid_str}.0")
+        )
+        fila = cur.fetchone()
+        if fila and fila[0]:
+            return {"fecha": str(fila[0]).strip()}
         return None
     except Exception as e:
         logger.error(f"Error en obtener_ultimo_peso para User {user_id}: {e}")
         return None
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
           
 def _calcular_y_actualizar_factor_mes_anterior(user_id, mes_anterior_str, peso_fin_mes_override=None):
     """
@@ -2357,8 +2327,10 @@ async def _validar_peso_mes_actual(update: Update = None, context: ContextTypes.
     try:
         tabla_nombre = f"Perfil_{uid}"
         conn, cur = _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="perfil")
-        cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
-        conn.commit()
+        if tabla_nombre not in _COLUMNAS_PERFIL_VERIFICADAS:
+            cur.execute(f'ALTER TABLE "{tabla_nombre}" ADD COLUMN IF NOT EXISTS "peso_actual" DOUBLE PRECISION;')
+            conn.commit()
+            _COLUMNAS_PERFIL_VERIFICADAS.add(tabla_nombre)
 
         cur.execute(f"""
             SELECT "PESO", "peso_actual", "Fecha_Actualizacion"
@@ -2430,8 +2402,7 @@ async def _validar_peso_mes_actual(update: Update = None, context: ContextTypes.
     msg_falta_peso = traducciones.get(
         "04_bot_solic_peso_mensual",
         "⚖️ **Actualización de Peso Mensual Requerida**\n\n"
-        "Para continuar con tus reportes de este nuevo mes, por favor ingresá tu peso actual ejecutando:\n"
-        "`/peso [tu_peso]` (ejemplo: `/peso 82.5`)"
+        "Para continuar con tus reportes de este nuevo mes, por favor ingresá a `/perfil` y tocá el botón **⚖️ Peso** para actualizar tu peso actual."
     ).replace('\\n', '\n')
 
     try:
@@ -2449,28 +2420,54 @@ async def _validar_peso_mes_actual(update: Update = None, context: ContextTypes.
 #              INICIO                     FUNCIONES SOPORTE MULTILENGUAJE                   INICIO
 # =============================================================================================================================================
 
+_CACHE_IDIOMA_USUARIO: Dict[str, str] = {}
+_CACHE_TRADUCCIONES: Dict[str, dict] = {}
+
+def limpiar_cache_traducciones():
+    _CACHE_TRADUCCIONES.clear()
+    _CACHE_IDIOMA_USUARIO.clear()
+
 def obtener_idioma_usuario(user_id):
-    """Obtiene el idioma configurado para un usuario de Telegram desde Supabase."""
+    """Obtiene el idioma configurado para un usuario de Telegram usando caché en memoria."""
+    if not user_id:
+        return 'es'
+    uid_str = str(user_id).split('.')[0].strip()
+    if uid_str in _CACHE_IDIOMA_USUARIO:
+        return _CACHE_IDIOMA_USUARIO[uid_str]
+    conn, cur = None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        cur.execute('SELECT "Idioma" FROM "Usuarios" WHERE "User ID" = %s', (str(user_id).strip(),))
+        cur.execute(
+            'SELECT "Idioma" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1',
+            (uid_str, f"{uid_str}.0")
+        )
         row = cur.fetchone()
-        cur.close()
-        conn.close()
         if row and row[0]:
-            return str(row[0]).strip().lower()
+            lang_val = str(row[0]).strip().lower()
+            _CACHE_IDIOMA_USUARIO[uid_str] = lang_val
+            return lang_val
     except Exception as e:
         logger.error(f"Error obteniendo idioma para {user_id}: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
     return 'es'
 
 def obtener_traducciones_db(lang):
-    """Consulta la tabla 'multi' en Supabase dinámicamente para cualquier idioma cargado."""
-    traducciones = {}
+    """Consulta la tabla 'multi' en Supabase usando caché en memoria."""
     lang_clean = str(lang or "es").strip().lower()
+    if lang_clean in _CACHE_TRADUCCIONES and _CACHE_TRADUCCIONES[lang_clean]:
+        return _CACHE_TRADUCCIONES[lang_clean]
+
+    traducciones = {}
+    conn = None
+    cur = None
     try:
         conn, cur = _asegurar_tabla_y_conectar("multi", tipo_tabla="comidas_precargadas")
-        
-        # Obtenemos los nombres exactos de las columnas reales en Supabase (para evitar errores de mayúsculas/minúsculas)
         cur.execute("""
             SELECT column_name 
             FROM information_schema.columns 
@@ -2479,7 +2476,6 @@ def obtener_traducciones_db(lang):
         columnas_reales = {row[0].strip().lower(): row[0] for row in cur.fetchall() if row[0]}
         
         col_var_real = columnas_reales.get('variables', 'variables')
-        # Busca el idioma pedido; si no existe esa columna, cae a 'es' o 'en'
         col_lang_real = (
             columnas_reales.get(lang_clean) or 
             columnas_reales.get('es') or 
@@ -2487,26 +2483,29 @@ def obtener_traducciones_db(lang):
         )
 
         if not col_lang_real:
-            cur.close()
-            conn.close()
             return traducciones
 
         query = f'SELECT "{col_var_real}", "{col_lang_real}" FROM "multi"'
         cur.execute(query)
-        filas = cur.fetchall()
-        cur.close()
-        conn.close()
-
-        for fila in filas:
+        for fila in cur.fetchall():
             var_name = str(fila[0] or "").strip()
             var_text = str(fila[1] or "").strip()
             if var_name and var_text:
-                # Guardamos la clave tanto original como en minúsculas por seguridad
                 traducciones[var_name] = var_text
                 traducciones[var_name.lower()] = var_text
+        if traducciones:
+            _CACHE_TRADUCCIONES[lang_clean] = traducciones
     except Exception as e:
         logger.error(f"Error al obtener traducciones de Supabase para el idioma {lang}: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
     return traducciones
+
 
 def generar_pdf_resumen_bytes(mes_str, df_mes, df_presion, perfil, tmb_val, user_id):
     lang = obtener_idioma_usuario(user_id) or 'es'
@@ -2698,7 +2697,7 @@ async def procesar_y_enviar_informe_mensual(context, user_id: int, chat_destino:
         if not peso_ok and not forzar_envio:
             return False
 
-        df_datos = obtener_datos_usuario(user_id) 
+        df_datos = await asyncio.to_thread(obtener_datos_usuario, user_id) 
         if df_datos.empty or 'Fecha' not in df_datos.columns:
             msg_nodata = traducciones.get("08_sup_inf_no_registros", "⚠️ No hay suficientes registros para generar el reporte.")
             await context.bot.send_message(chat_id=user_id, text=msg_nodata)
@@ -2896,15 +2895,30 @@ async def limpiar_teclado_anterior(update: Update, context: ContextTypes.DEFAULT
             pass
             
 def requiere_registro(func):
-    """Decorador que verifica registro, controla timeouts globales y bloquea usuarios suspendidos."""
+    """Decorador que verifica registro con WHERE directo, controla timeouts globales y bloquea usuarios suspendidos."""
     @wraps(func)
     async def wrapper(update: Update, context: ContextTypes.DEFAULT_TYPE, *args, **kwargs):
-        
-        # --- 1. EL GUARDIÁN DE TIEMPO (2 minutos = 120 segundos) ---
+        if func.__name__ in ("cmd_start", "cmd_soporte", "cmd_ingreso_start", "cmd_pagar", "cmd_registrar_profesional"):
+            if 'limpiar_teclado_anterior' in globals():
+                await limpiar_teclado_anterior(update, context)
+            return await func(update, context, *args, **kwargs)
+
         tiempo_actual = time_mod.time()
+        if update.message and not es_administrador(update.effective_user.id):
+            ultimo_msg_ts = context.user_data.get('ultimo_msg_ts', 0)
+            restante = 10 - (tiempo_actual - ultimo_msg_ts)
+            if restante > 0:
+                _lang_rl = obtener_idioma_usuario(update.effective_user.id) or "es"
+                _trad_rl = obtener_traducciones_db(_lang_rl) or {}
+                _msg_rl = _trad_rl.get(
+                    "04_bot_espera_anti_spam",
+                    "⏳ **Aguardá {segundos} segundos** antes de enviar otro mensaje o imagen."
+                ).replace("\\n", "\n").format(segundos=int(restante) + 1)
+                await update.message.reply_text(_msg_rl, parse_mode="Markdown")
+                return
+            context.user_data['ultimo_msg_ts'] = tiempo_actual
         ultimo_acceso = context.user_data.get('ultimo_acceso', tiempo_actual)
         
-        # Lista de banderas que indican que el usuario dejó una operación a medias
         estados_pendientes = [
             'awaiting_edit_item_val', 'editing_item_idx', 'awaiting_custom_date',
             'awaiting_del_custom_date', 'awaiting_diario_custom_date',
@@ -2912,41 +2926,40 @@ def requiere_registro(func):
             'awaiting_edit_perfil_peso', 'awaiting_edit_perfil_altura', 'awaiting_edit_perfil_cintura',
             'awaiting_edit_perfil_cuello', 'awaiting_edit_perfil_cadera', 'awaiting_edit_perfil_nombre',
             'awaiting_edit_perfil_edad', 'awaiting_edit_perfil_sexo', 'awaiting_edit_perfil_actividad',
-            'awaiting_edit_perfil_objetivo', 'awaiting_edit_perfil_ritmo', 'msg_solicitud_edit_id',
-            'pending_items'
+            'awaiting_edit_perfil_objetivo', 'awaiting_edit_perfil_ritmo', 'awaiting_edit_perfil_idioma',
+            'awaiting_edit_perfil_prof', 'msg_solicitud_edit_id', 'pending_items',
+            'esperando_consulta_ayuda', 'act_manual_step', 'act_manual_data', 'msg_act_manual_id',
+            'awaiting_barcode_input', 'msg_solicitud_barcode_id', 'awaiting_activity_text', 'awaiting_activity_voice',
+            'esperando_usuario_saldo', 'esperando_estrellas_saldo_para'
         ]
         
         tenia_algo_pendiente = any(key in context.user_data for key in estados_pendientes)         
 
-        # Si pasaron más de 120 segundos y tenía algo a medias
-        if tenia_algo_pendiente and (tiempo_actual - ultimo_acceso > 120):
-            
-            # --- PARA BORRAR LOS BOTONES ZOMBIES ---
-            msg_zombie = context.user_data.get('last_menu_msg_id') or context.user_data.get('msg_solicitud_edit_id') or context.user_data.get('msg_solicitud_perfil_id')
+        if tenia_algo_pendiente and (tiempo_actual - ultimo_acceso > 180):
+            msg_zombie = context.user_data.get('last_menu_msg_id') or context.user_data.get('msg_act_manual_id') or context.user_data.get('msg_solicitud_edit_id') or context.user_data.get('msg_solicitud_perfil_id')
             if msg_zombie and update.effective_chat:
                 try: await context.bot.edit_message_reply_markup(chat_id=update.effective_chat.id, message_id=msg_zombie, reply_markup=None)
                 except Exception: pass
-            # ---------------------------------------------------
 
-            # Limpiamos todo
             for key in estados_pendientes:
                 context.user_data.pop(key, None)
             context.user_data.pop('last_menu_msg_id', None)
             
-            msg_timeout = "⏳ Tiempo de espera agotado. La operación fue cancelada. Por favor, reingresá tus datos."
-            
+            _lang_to = obtener_idioma_usuario(update.effective_user.id) if update.effective_user else "es"
+            _trad_to = obtener_traducciones_db(_lang_to or "es") or {}
+            msg_timeout = _trad_to.get(
+                "04_bot_timeout_operacion",
+                "⏳ **Tiempo de espera agotado (3 minutos).**\n\nPor seguridad, se desactivaron los botones del menú anterior y se canceló la operación que estaba pendiente.\n👉 Volvé a enviar el comando o tus datos para iniciar de nuevo."
+            ).replace("\\n", "\n")
             if update.callback_query:
                 await update.callback_query.answer(msg_timeout, show_alert=True)
             elif update.message:
                 await update.message.reply_text(msg_timeout, parse_mode="Markdown")
                 
-            # Actualizamos la hora y CORTAMOS acá para que deba empezar de cero
             context.user_data['ultimo_acceso'] = tiempo_actual
             return
             
-        # Actualizamos la hora de este nuevo ingreso para la próxima vez
         context.user_data['ultimo_acceso'] = tiempo_actual
-        # -------------------------------------------------------------
 
         if 'limpiar_teclado_anterior' in globals():
             await limpiar_teclado_anterior(update, context)
@@ -2955,8 +2968,32 @@ def requiere_registro(func):
         encontrado = False
         esta_activo = True
         estado_val = "0"
-        
-        lang = obtener_idioma_usuario(user_id) or 'es'
+        lang = "es"
+
+        def _consultar_usuario_db(uid_clean):
+            conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+            try:
+                cur.execute(
+                    'SELECT "Estado", "Idioma" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1',
+                    (uid_clean, f"{uid_clean}.0")
+                )
+                return cur.fetchone()
+            finally:
+                cur.close()
+                conn.close()
+
+        try:
+            fila = await asyncio.to_thread(_consultar_usuario_db, user_id)
+            if fila is not None:
+                encontrado = True
+                estado_val = str(fila[0] if fila[0] is not None else "0").strip().lower()
+                if fila[1]:
+                    lang = str(fila[1]).strip().lower()
+                if estado_val in ['baja', 'suspendido']:
+                    esta_activo = False
+        except Exception as e:
+            logger.error(f"Error al verificar registro y pagos en decorador: {e}")
+
         traducciones = obtener_traducciones_db(lang) or {}
 
         mensaje_no_registrado = traducciones.get(
@@ -2970,25 +3007,6 @@ def requiere_registro(func):
             "04_bot_deshabilitado", 
             "❌ **Tu cuenta ha sido deshabilitada por inactividad o eliminación del sistema. Por favor, contactá al administrador.**"
         )
-
-        try:
-            conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-            cur.execute('SELECT "User ID", "Estado" FROM "Usuarios"')
-            filas = cur.fetchall()
-            cur.close()
-            conn.close()
-
-            for fila in filas:
-                raw_id = fila[0]
-                if raw_id and str(raw_id).split('.')[0].strip() == user_id:
-                    encontrado = True
-                    estado_val = str(fila[1] if fila[1] is not None else "0").strip().lower()
-                    
-                    if estado_val in ['baja', 'suspendido']:
-                        esta_activo = False
-                    break
-        except Exception as e:
-            logger.error(f"Error al verificar registro y pagos en decorador: {e}")
 
         if not encontrado:
             txt_alert_reg = traducciones.get("04_bot_alert_reg", "⚠️ Registro requerido")
@@ -3032,6 +3050,7 @@ def requiere_registro(func):
 
         return await func(update, context, *args, **kwargs)
     return wrapper
+
         
 # =============================================================================================================================================
 #              FINAL                          FUNCIONES AUXILIARES INTERNAS                  FINAL
@@ -3041,6 +3060,79 @@ def requiere_registro(func):
 #                INICIO                       14 FUNCIONES IA                                      INICIO
 # ======================================================================================================================================
 
+def _llamar_openrouter_sync(modelo: str, system_prompt: str, prompt_usuario: str, base64_image: str = None, audio_bytes: bytes = None, json_mode: bool = True, temperature: float = 0.1, max_tokens: int = 1500) -> str:
+    if not API_KEY_ROUTER:
+        raise Exception("OPEN_ROUTER_API_KEY no configurada.")
+
+    # Si viene audio (.ogg de Telegram) y tenemos Groq, transcribimos con Whisper en 0.5s
+    if audio_bytes and API_KEY_GROQ:
+        try:
+            r_wh = requests.post(
+                "https://api.groq.com/openai/v1/audio/transcriptions",
+                headers={"Authorization": f"Bearer {API_KEY_GROQ}"},
+                files={"file": ("audio.ogg", bytes(audio_bytes), "audio/ogg")},
+                data={"model": GROQ_MODELO_WHISPER, "response_format": "json"},
+                timeout=12
+            )
+            if r_wh.status_code == 200:
+                transcripcion_previa = r_wh.json().get("text", "").strip()
+                if transcripcion_previa:
+                    prompt_usuario = f"Transcripción exacta del audio del usuario: '{transcripcion_previa}'. Procesá esta solicitud respetando el JSON requerido."
+                    audio_bytes = None
+                    modelo = ROUTER_TEXTO
+        except Exception as e_wh:
+            logger.warning(f"Whisper previo para OpenRouter falló, enviando audio directo: {e_wh}")
+
+    url = "https://openrouter.ai/api/v1/chat/completions"
+    headers = {
+        "Authorization": f"Bearer {API_KEY_ROUTER}",
+        "Content-Type": "application/json"
+    }
+
+    messages = []
+    es_gemma = "gemma" in modelo.lower()
+    if system_prompt and not es_gemma:
+        messages.append({"role": "system", "content": system_prompt})
+        texto_final_usr = prompt_usuario
+    elif system_prompt and es_gemma:
+        texto_final_usr = f"{system_prompt}\n\n---\nSOLICITUD DEL USUARIO:\n{prompt_usuario}"
+    else:
+        texto_final_usr = prompt_usuario
+
+    if base64_image:
+        user_content = [
+            {"type": "text", "text": texto_final_usr},
+            {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{base64_image}"}}
+        ]
+    elif audio_bytes:
+        b64_audio = base64.b64encode(bytes(audio_bytes)).decode("utf-8")
+        user_content = [
+            {"type": "text", "text": texto_final_usr},
+            {"type": "input_audio", "input_audio": {"data": b64_audio, "format": "ogg"}}
+        ]
+    else:
+        user_content = texto_final_usr
+
+    messages.append({"role": "user", "content": user_content})
+    payload = {
+        "model": modelo,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens
+    }
+
+    resp = requests.post(url, headers=headers, json=payload, timeout=25)
+    if resp.status_code == 200:
+        contenido = resp.json()["choices"][0]["message"]["content"].strip()
+        contenido = re.sub(r"<think>.*?</think>", "", contenido, flags=re.DOTALL).strip()
+        if json_mode:
+            match_json = re.search(r"\{.*\}", contenido, flags=re.DOTALL)
+            if match_json:
+                return match_json.group(0).strip()
+        return contenido
+    raise Exception(f"OpenRouter HTTP {resp.status_code}: {resp.text[:180]}")
+
+
 async def ejecutar_consulta_ia(
     prompt: str,
     max_tokens: int = 1500,
@@ -3048,63 +3140,31 @@ async def ejecutar_consulta_ia(
     system_prompt: str = None,
     modelo_override: str = None,
 ):
-  modelo_a_usar = modelo_override or MODELO_TEXTO
-  configuracion_gen = {
-      "temperature": temperature,
-      "max_output_tokens": max_tokens,
-  }
+    configuracion_gen = {
+        "temperature": temperature,
+        "max_output_tokens": max_tokens,
+    }
+    secuencia = [
+        ("GEMINI", modelo_override or MODELO_TEXTO),
+        ("OPENROUTER", ROUTER_TEXTO),
+        ("GEMINI", MODELO_RESPALDO),
+        ("OPENROUTER", ROUTER_RESPALDO),
+    ]
+    for prov, mod in secuencia:
+        try:
+            if prov == "GEMINI":
+                model = genai.GenerativeModel(mod, system_instruction=system_prompt)
+                response = await asyncio.to_thread(model.generate_content, prompt, generation_config=configuracion_gen)
+                if response and response.text:
+                    return response.text.strip()
+            else:
+                res_txt = await asyncio.to_thread(_llamar_openrouter_sync, mod, system_prompt, prompt, None, None, False, temperature, max_tokens)
+                if res_txt:
+                    return res_txt
+        except Exception as e:
+            logger.warning(f"⚠️ Falla en ejecutar_consulta_ia [{prov} - {mod}]: {e}")
+    return ""
 
-  for intento in range(1, 3):
-    try:
-      model = genai.GenerativeModel(
-          modelo_a_usar, system_instruction=system_prompt
-      )
-      response = await asyncio.to_thread(
-          model.generate_content, prompt, generation_config=configuracion_gen
-      )
-      if response and response.text:
-        return response.text.strip()
-    except Exception as e_prin:
-      logger.warning(
-          f"⚠️ Intento {intento} fallido con modelo principal"
-          f" ({modelo_a_usar}): {e_prin}"
-      )
-      if intento < 2:
-        await asyncio.sleep(1)
-
-  if not modelo_override:
-    try:
-      logger.info(f"🔄 Activando modelo de respaldo: {MODELO_RESPALDO}")
-      model_resp = genai.GenerativeModel(
-          MODELO_RESPALDO, system_instruction=system_prompt
-      )
-      response_resp = await asyncio.to_thread(
-          model_resp.generate_content, prompt, generation_config=configuracion_gen
-      )
-      if response_resp and response_resp.text:
-        return response_resp.text.strip()
-    except Exception as e_resp:
-      logger.warning(
-          f"⚠️ Falla en modelo de respaldo ({MODELO_RESPALDO}): {e_resp}"
-      )
-
-    try:
-      logger.info(f"🚨 Activando modelo de emergencia: {MODELO_EMERGENCIA}")
-      model_emer = genai.GenerativeModel(
-          MODELO_EMERGENCIA, system_instruction=system_prompt
-      )
-      response_emer = await asyncio.to_thread(
-          model_emer.generate_content, prompt, generation_config=configuracion_gen
-      )
-      if response_emer and response_emer.text:
-        return response_emer.text.strip()
-    except Exception as e_emer:
-      logger.error(
-          f"❌ Error crítico en ejecutar_consulta_ia: Todos los modelos"
-          f" fallaron. {e_emer}"
-      )
-
-  return ""
   
 def obtener_nombre_lenguaje_ia(user_id=None):
     # Obtiene el nombre completo del lenguaje para la IA desde la tabla Usuarios.
@@ -3123,14 +3183,14 @@ def obtener_nombre_lenguaje_ia(user_id=None):
     return "Español"
 
 async def analizar_con_ia(prompt_text, user_id=None, msg_obj=None):
-    permitido, msg_limite = verificar_limite_diario_ia(user_id, tipo="texto")
+    permitido, msg_limite = await asyncio.to_thread(verificar_limite_diario_ia, user_id, tipo="texto")
     if not permitido:
         if msg_obj:
             try: await msg_obj.edit_text(msg_limite, parse_mode="Markdown")
             except Exception: pass
         return {"tipo": "LIMITE"}
 
-    nombre_lenguaje = obtener_idioma_usuario(user_id) or "es"
+    nombre_lenguaje = await asyncio.to_thread(obtener_idioma_usuario, user_id) or "es"
     traducciones = obtener_traducciones_db(nombre_lenguaje) or {}
     ahora = obtener_ahora_arg()
     fecha_hoy = ahora.strftime("%Y-%m-%d")
@@ -3153,52 +3213,48 @@ async def analizar_con_ia(prompt_text, user_id=None, msg_obj=None):
     )
 
     configuracion_gen = {"response_mime_type": "application/json", "temperature": 0.1}
+    secuencia_texto = [
+        ("GEMINI", MODELO_TEXTO),
+        ("OPENROUTER", ROUTER_TEXTO),
+        ("GEMINI", MODELO_RESPALDO),
+        ("OPENROUTER", ROUTER_RESPALDO),
+    ]
 
-    try:
-        model = genai.GenerativeModel(MODELO_TEXTO, system_instruction=system_prompt)
-        response = await asyncio.to_thread(model.generate_content, prompt_text, generation_config=configuracion_gen)
-        texto_limpio = response.text.replace("```json", "").replace("```", "").strip()
-        return json.loads(texto_limpio)
-        
-    except Exception as e_prin:
-        logger.warning(f"⚠️ Falla Principal ({MODELO_TEXTO}): {e_prin}. Pasando a Respaldo...")
-        if msg_obj:
-            msg_ocupado = traducciones.get("06_bot_ia_main_busy", "⚠️ Servidor principal ocupado. Cambiando a servidor de respaldo...")
-            try: await msg_obj.edit_text(msg_ocupado)
-            except Exception: pass
-            
+    for idx, (prov, mod) in enumerate(secuencia_texto):
         try:
-            model_resp = genai.GenerativeModel(MODELO_RESPALDO, system_instruction=system_prompt)
-            response_resp = await asyncio.to_thread(model_resp.generate_content, prompt_text, generation_config=configuracion_gen)
-            texto_limpio = response_resp.text.replace("```json", "").replace("```", "").strip()
+            if prov == "GEMINI":
+                model = genai.GenerativeModel(mod, system_instruction=system_prompt)
+                response = await asyncio.to_thread(model.generate_content, prompt_text, generation_config=configuracion_gen)
+                texto_limpio = response.text.replace("```json", "").replace("```", "").strip()
+            else:
+                texto_raw = await asyncio.to_thread(_llamar_openrouter_sync, mod, system_prompt, prompt_text, None, None, True, 0.1)
+                texto_limpio = texto_raw.replace("```json", "").replace("```", "").strip()
             return json.loads(texto_limpio)
-            
-        except Exception as e_resp:
-            logger.warning(f"⚠️ Falla Respaldo ({MODELO_RESPALDO}): {e_resp}. Pasando a Emergencia...")
-            if msg_obj:
+        except Exception as e_mod:
+            logger.warning(f"⚠️ Falla Texto ({prov} - {mod}): {e_mod}. Pasando al siguiente respaldo...")
+            notificar_fallo_modelo_admin(prov, mod, "Texto Bot", str(e_mod))
+            if msg_obj and idx == 0:
+                msg_ocupado = traducciones.get("06_bot_ia_main_busy", "⚠️ Servidor principal ocupado. Cambiando a servidor de respaldo...")
+                try: await msg_obj.edit_text(msg_ocupado)
+                except Exception: pass
+            elif msg_obj and idx == 2:
                 msg_emerg = traducciones.get("06_bot_ia_backup_busy", "⚠️ Reintentando conexión con servidor de emergencia...")
                 try: await msg_obj.edit_text(msg_emerg)
                 except Exception: pass
-                
-            try:
-                model_emer = genai.GenerativeModel(MODELO_EMERGENCIA, system_instruction=system_prompt)
-                response_emer = await asyncio.to_thread(model_emer.generate_content, prompt_text, generation_config=configuracion_gen)
-                texto_limpio = response_emer.text.replace("```json", "").replace("```", "").strip()
-                return json.loads(texto_limpio)
-                
-            except Exception as e_emer:
-                logger.error(f"❌ Fallaron todos los modelos de texto: {e_emer}")
-                return {"items": [], "tipo": "Error_IA"}
+
+    logger.error("❌ Fallaron todos los modelos de texto (GEMINI -> OPENROUTER -> GEMINI -> OPENROUTER)")
+    return {"items": [], "tipo": "Error_IA"}
+
 
 async def analizar_imagen_con_ia(base64_image: str, user_id=None, msg_obj=None, caption=""):
-    permitido, msg_limite = verificar_limite_diario_ia(user_id, tipo="foto")
+    permitido, msg_limite = await asyncio.to_thread(verificar_limite_diario_ia, user_id, tipo="foto")
     if not permitido:
         if msg_obj:
             try: await msg_obj.edit_text(msg_limite, parse_mode="Markdown")
             except Exception: pass
         return {"tipo": "LIMITE"}
 
-    nombre_lenguaje = obtener_idioma_usuario(user_id) or "es"
+    nombre_lenguaje = await asyncio.to_thread(obtener_idioma_usuario, user_id) or "es"
     ahora = obtener_ahora_arg()
     fecha_hoy = ahora.strftime("%Y-%m-%d")
     mes_actual = ahora.strftime("%Y-%m")
@@ -3215,41 +3271,36 @@ async def analizar_imagen_con_ia(base64_image: str, user_id=None, msg_obj=None, 
     )
 
     imagen_data = {"mime_type": "image/jpeg", "data": base64.b64decode(base64_image)}
-    
     if caption:
         prompt_usuario = f"El usuario proporcionó esta descripción o peso exacto: '{caption}'. Usa OBLIGATORIAMENTE estos datos para identificar los alimentos, ajustar tu análisis y distribuir el peso total. Realiza el desglose científico de la imagen."
     else:
         prompt_usuario = "Realiza el desglose científico de esta imagen según las directrices establecidas."
 
     configuracion_gen = {"response_mime_type": "application/json", "temperature": 0.0}
+    secuencia_foto = [
+        ("GEMINI", MODELO_FOTO),
+        ("OPENROUTER", ROUTER_FOTO),
+        ("GEMINI", MODELO_RESPALDO),
+        ("OPENROUTER", ROUTER_RESPALDO),
+    ]
 
-    try:
-        model = genai.GenerativeModel(MODELO_FOTO, system_instruction=system_prompt)
-        response = await asyncio.to_thread(model.generate_content, [prompt_usuario, imagen_data], generation_config=configuracion_gen)
-        texto_limpio = response.text.replace("```json", "").replace("```", "").strip()
-        return json.loads(texto_limpio)
-        
-    except Exception as e_prin:
-        logger.warning(f"⚠️ Falla Principal Foto ({MODELO_FOTO}): {e_prin}. Pasando a Respaldo...")
-        
+    for prov, mod in secuencia_foto:
         try:
-            model_resp = genai.GenerativeModel(MODELO_RESPALDO, system_instruction=system_prompt)
-            response_resp = await asyncio.to_thread(model_resp.generate_content, [prompt_usuario, imagen_data], generation_config=configuracion_gen)
-            texto_limpio = response_resp.text.replace("```json", "").replace("```", "").strip()
+            if prov == "GEMINI":
+                model = genai.GenerativeModel(mod, system_instruction=system_prompt)
+                response = await asyncio.to_thread(model.generate_content, [prompt_usuario, imagen_data], generation_config=configuracion_gen, request_options={'timeout': 25})
+                texto_limpio = response.text.replace("```json", "").replace("```", "").strip()
+            else:
+                texto_raw = await asyncio.to_thread(_llamar_openrouter_sync, mod, system_prompt, prompt_usuario, base64_image, None, True, 0.0)
+                texto_limpio = texto_raw.replace("```json", "").replace("```", "").strip()
             return json.loads(texto_limpio)
-            
-        except Exception as e_resp:
-            logger.warning(f"⚠️ Falla Respaldo Foto ({MODELO_RESPALDO}): {e_resp}. Pasando a Emergencia...")
-            
-            try:
-                model_emerg = genai.GenerativeModel(MODELO_FOTO_EMERGENCIA, system_instruction=system_prompt)
-                response_emerg = await asyncio.to_thread(model_emerg.generate_content, [prompt_usuario, imagen_data], generation_config=configuracion_gen)
-                texto_limpio = response_emerg.text.replace("```json", "").replace("```", "").strip()
-                return json.loads(texto_limpio)
-                
-            except Exception as e_emer:
-                logger.error(f"❌ Fallaron todos los modelos de foto: {e_emer}")
-                return {"items": [], "tipo": "Error_IA"}
+        except Exception as e_mod:
+            logger.warning(f"⚠️ Falla Foto ({prov} - {mod}): {e_mod}. Pasando al siguiente respaldo...")
+            notificar_fallo_modelo_admin(prov, mod, "Foto Bot", str(e_mod))
+
+    logger.error("❌ Fallaron todos los modelos de foto (GEMINI -> OPENROUTER -> GEMINI -> OPENROUTER)")
+    return {"items": [], "tipo": "Error_IA"}
+
                 
 # =====================================================================================================================================
 #                    FINAL                          FUNCIONES IA                                     FINAL
@@ -3428,12 +3479,10 @@ async def procesar_y_mostrar_confirmacion(data_json, msg_obj, context):
     tipo = str(data_json.get("tipo", "Comida")).strip().capitalize()
     total_calorias = sum(float(item.get("calorias", 0)) for item in items)
     
-    # Extraemos el user_id del objeto mensaje para poder hacer las validaciones
     user_id = msg_obj.chat_id if hasattr(msg_obj, 'chat_id') else (msg_obj.chat.id if hasattr(msg_obj, 'chat') else None)
-    lang = obtener_idioma_usuario(user_id) if user_id and 'obtener_idioma_usuario' in globals() else 'es'
+    lang = await asyncio.to_thread(obtener_idioma_usuario, user_id) if user_id and 'obtener_idioma_usuario' in globals() else 'es'
     traducciones = obtener_traducciones_db(lang) if 'obtener_traducciones_db' in globals() else {}
 
-    # --- EVITAMOS EL SILENCIO SI LA IA FALLA ---
     if not items or (total_calorias == 0 and tipo != "Actividad"):
         txt_err = traducciones.get("06_bot_error_ia_vacio", "⚠️ No pude identificar alimentos o calorías válidas en tu texto. Por favor, sé más específico (ej: 'Comí 200g de pollo').")
         try: 
@@ -3447,34 +3496,31 @@ async def procesar_y_mostrar_confirmacion(data_json, msg_obj, context):
 
     if magnitud_calorica > limite_exceso:
         if tipo == "Actividad":
-            txt_exceso = traducciones.get(
+            tpl_exc = traducciones.get(
                 "06_bot_act_limite_superado",
                 "⚠️ **Límite de actividad superado**\n\n"
-                f"El gasto energético ingresado (`{magnitud_calorica:.0f} kcal`) supera el límite máximo permitido por registro (1.000 kcal).\n\n"
+                "El gasto energético ingresado (`{magnitud_calorica} kcal`) supera el límite máximo permitido por registro (1.000 kcal).\n\n"
                 "Si realizaste un entrenamiento muy extenso, podés dividirlo en dos registros separados (ej: turno mañana y turno tarde)."
-            ).replace('\\n', '\n')
+            )
         else:
-            txt_exceso = traducciones.get(
+            tpl_exc = traducciones.get(
                 "06_bot_comida_limite_superado",
                 "⚠️ **Cantidad excesiva detectada**\n\n"
-                f"El registro ingresado (`{magnitud_calorica:.0f} kcal`) supera el límite razonable para una sola ingesta.\n\n"
+                "El registro ingresado (`{magnitud_calorica} kcal`) supera el límite razonable para una sola ingesta.\n\n"
                 "Por favor, ingresá las porciones individuales reales de tu plato."
-            ).replace('\\n', '\n')
+            )
 
-        await msg_obj.edit_text(txt_exceso, parse_mode="Markdown")
+        tpl_exc = re.sub(r'\{magnitud_calorica(?::[^}]*)?\}', f"{magnitud_calorica:.0f}", str(tpl_exc)).replace('\\n', '\n')
+        try:
+            await msg_obj.edit_text(tpl_exc, parse_mode="Markdown")
+        except Exception:
+            await msg_obj.edit_text(tpl_exc.replace('*', '').replace('_', '').replace('`', ''))
         return
 
-    # 1. Obtener valores base por defecto (automáticos)
     fecha_auto, momento_auto = obtener_momento_y_fecha_auto()
-    
-    # 2. Verificar si la IA extrajo un momento en el JSON y actualizarlo
     momento_informado = data_json.get("momento")
-    if momento_informado:
-        momento = str(momento_informado).strip().capitalize()
-    else:
-        momento = momento_auto
+    momento = str(momento_informado).strip().capitalize() if momento_informado else momento_auto
 
-    # 3. Verificar si la IA extrajo un día ("hoy", "ayer" o una fecha específica) en el JSON
     dia_informado = data_json.get("dia") or data_json.get("fecha")
     if dia_informado:
         dia_str = str(dia_informado).strip().lower()
@@ -3488,26 +3534,38 @@ async def procesar_y_mostrar_confirmacion(data_json, msg_obj, context):
     else:
         fecha = fecha_auto
 
-    # --- NUEVO FILTRO: TOPE DIARIO DE 6000 KCAL (ANTI-SPAM) ---
+    # --- FILTRO TOPE DIARIO DE 6000 KCAL CON CONSULTA SQL SUM DIRECTA ---
     if tipo != "Actividad" and user_id:
+        def _sumar_calorias_dia_sql(uid, fec_str):
+            conn, cur = _asegurar_tabla_y_conectar(f"User_{uid}", tipo_tabla="comida")
+            try:
+                cur.execute(
+                    f'SELECT "Calorías (kcal)" FROM "User_{uid}" WHERE TRIM("Fecha") = %s',
+                    (str(fec_str).strip(),)
+                )
+                return sum(v for (raw,) in cur.fetchall() if (v := parse_raw_val(raw)) > 0)
+            finally:
+                cur.close()
+                conn.close()
+
         try:
-            df_user = obtener_datos_usuario(user_id)
-            if not df_user.empty and 'Fecha' in df_user.columns:
-                df_dia = df_user[(df_user['Fecha'].astype(str).str.strip() == fecha) & (df_user['Calorias'] > 0)]
-                calorias_acumuladas = df_dia['Calorias'].sum()
-                
-                if (calorias_acumuladas + magnitud_calorica) > 6000:
-                    notificar_abuso_admin(user_id, f"Superó tope 6.000 kcal ({magnitud_calorica:.0f} kcal a {calorias_acumuladas:.0f} kcal)")
-                    txt_spam = traducciones.get(
-                        "06_bot_limite_diario_spam",
-                        "⛔ **Límite calórico diario excedido**\n\n"
-                        f"Ya llevás registradas `{calorias_acumuladas:.0f} kcal` consumidas para la fecha `{fecha}`. "
-                        f"Sumar este nuevo registro supera el límite de seguridad establecido de 6.000 kcal diarias.\n\n"
-                        "Por favor, revisá tus ingresos previos con `/diario` o ajustá las cantidades."
-                    ).replace('\\n', '\n')
-                    
-                    await msg_obj.edit_text(txt_spam, parse_mode="Markdown")
-                    return
+            calorias_acumuladas = await asyncio.to_thread(_sumar_calorias_dia_sql, user_id, fecha)
+            if (calorias_acumuladas + magnitud_calorica) > 6000:
+                await asyncio.to_thread(notificar_abuso_admin, user_id, f"Superó tope 6.000 kcal ({magnitud_calorica:.0f} kcal a {calorias_acumuladas:.0f} kcal)")
+                tpl_spam = traducciones.get(
+                    "06_bot_limite_diario_spam",
+                    "⛔ **Límite calórico diario excedido**\n\n"
+                    "Ya llevás registradas `{calorias_acumuladas} kcal` consumidas para la fecha `{fecha}`. "
+                    "Sumar este nuevo registro supera el límite de seguridad establecido de 6.000 kcal diarias.\n\n"
+                    "Por favor, revisá tus ingresos previos con `/diario` o ajustá las cantidades."
+                )
+                tpl_spam = re.sub(r'\{calorias_acumuladas(?::[^}]*)?\}', f"{calorias_acumuladas:.0f}", str(tpl_spam))
+                tpl_spam = re.sub(r'\{fecha(?::[^}]*)?\}', str(fecha), tpl_spam).replace('\\n', '\n')
+                try:
+                    await msg_obj.edit_text(tpl_spam, parse_mode="Markdown")
+                except Exception:
+                    await msg_obj.edit_text(tpl_spam.replace('*', '').replace('_', '').replace('`', ''))
+                return
         except Exception as e:
             logger.error(f"Error al verificar tope diario anti-spam para {user_id}: {e}")
 
@@ -3523,6 +3581,7 @@ async def procesar_y_mostrar_confirmacion(data_json, msg_obj, context):
     context.user_data['pending_momento'] = momento
 
     await render_confirmation_screen(msg_obj, context)
+
     
     
 #               MANEJADORES INDEPENDIENTES Y EXCLUSIVOS PARA CADA GRUPO DE BOTONES (CERO COMPARTIDOS)
@@ -3545,7 +3604,7 @@ async def callback_handler_presion_foto(update: Update, context: ContextTypes.DE
             baja = float(datos_presion.get("baja", 0))
             pulsaciones = float(datos_presion.get("pulsaciones", 0))
             
-            guardar_presion_db(user_id, alta, baja, pulsaciones, nota="")
+            await asyncio.to_thread(guardar_presion_db, user_id, alta, baja, pulsaciones, nota="")
             
             lbl_pul = traducciones.get("06_bot_presi_lbl_pulsaciones", "Pulsaciones")
             pul_txt = f" | {lbl_pul}: `{pulsaciones:.0f} lpm`" if pulsaciones > 0 else ""
@@ -3626,7 +3685,7 @@ async def _sub_manejar_edicion_item(update, context, raw_text, chat_id):
     item_index = context.user_data.get('editing_item_idx')
     items = context.user_data.get('pending_items', [])
     momento_actual = context.user_data.get('pending_momento', 'Comida')
-    
+
     if not items or item_index is None or item_index < 0 or item_index >= len(items):
         context.user_data.pop('awaiting_edit_item_val', None)
         context.user_data.pop('editing_item_idx', None)
@@ -3634,128 +3693,203 @@ async def _sub_manejar_edicion_item(update, context, raw_text, chat_id):
 
     item_actual = items[item_index]
     es_plantilla = item_actual.get('es_plantilla', False)
+    es_codigo_barras = item_actual.get('fuente') == "Open Food Facts"
+
+    # Borramos el mensaje anterior de solicitud/error si existía
+    msg_prev = context.user_data.pop('msg_solicitud_edit_id', None)
+    if msg_prev:
+        try: await context.bot.delete_message(chat_id=chat_id, message_id=msg_prev)
+        except Exception: pass
+    try: await update.message.delete()
+    except Exception: pass
 
     es_solo_numero = False
-    
-    # Limpiamos la entrada de unidades comunes al final (g, gr, gramos, ml, etc.)
-    texto_limpio = re.sub(r'(?i)\s*(g|gr|gramos|ml|cc)$', '', raw_text).strip()
-    
+    nuevo_valor = 0.0
+    texto_limpio = re.sub(r'(?i)\s*(g|gr|gramos|ml|cc|kcal|cal)$', '', raw_text).strip()
     try:
         nuevo_valor = float(texto_limpio.replace(',', '.'))
         es_solo_numero = True
     except ValueError:
         pass
 
-
-    try: await update.message.delete()
-    except: pass
-
     user_id = update.effective_user.id
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
-    
     def_comida_text = traducciones.get('06_bot_def_comida', 'Comida')
 
+    async def _pedir_reingreso(texto_error):
+        m_err = await context.bot.send_message(chat_id=chat_id, text=texto_error, parse_mode="Markdown")
+        context.user_data['msg_solicitud_edit_id'] = m_err.message_id
+
+    # --- 1. ACTIVIDAD FÍSICA (Solo número entre 100 y 1000 kcal) ---
+    if momento_actual == 'Actividad':
+        if not es_solo_numero:
+            await _pedir_reingreso(traducciones.get(
+                "06_bot_edit_act_invalido",
+                "⚠️ **Valor inválido:** Ingresaste texto, pero para editar una actividad solo se acepta un **número de calorías** (entre `100` y `1000`).\n\n"
+                "👉 Por favor, reingresá el valor (ej: `250`) o escribí `/x` para cancelar."
+            ).replace("\\n", "\n"))
+            return
+        if not (100 <= nuevo_valor <= 1000):
+            await _pedir_reingreso(traducciones.get(
+                "06_bot_edit_act_rango",
+                "⚠️ **Valor fuera de rango (`{valor} kcal`):** Las calorías de una actividad deben estar entre `100` y `1000 kcal`.\n\n"
+                "👉 Por favor, reingresá un valor válido (ej: `250`) o escribí `/x` para cancelar."
+            ).replace("\\n", "\n").format(valor=f"{nuevo_valor:.0f}"))
+            return
+
+        item_actual['calorias'] = -abs(nuevo_valor)
+        item_actual['peso'] = 0
+        item_actual['proteinas'] = 0
+        item_actual['grasas'] = 0
+        item_actual['carbohidratos'] = 0
+        item_actual['fibras'] = 0
+
+        context.user_data['pending_items'][item_index] = item_actual
+        context.user_data.pop('awaiting_edit_item_val', None)
+        context.user_data.pop('editing_item_idx', None)
+        await render_confirmation_screen(update, context)
+        return
+
+    # --- 2. COMIDA PRECARGADA / PLANTILLA (Solo número de unidades > 0 y <= 2200 kcal) ---
+    if es_plantilla:
+        if not es_solo_numero or nuevo_valor <= 0:
+            await _pedir_reingreso(traducciones.get(
+                "06_bot_edit_plantilla_invalido",
+                "⚠️ **Cantidad inválida:** Para una comida precargada debés ingresar un **número mayor a 0** indicando las unidades/porciones (ej: `1.5` o `2`).\n\n"
+                "👉 Por favor, reingresá la cantidad o escribí `/x` para cancelar."
+            ).replace("\\n", "\n"))
+            return
+        cal_result = item_actual.get('cal_base', 0) * nuevo_valor
+        if cal_result > 2200:
+            await _pedir_reingreso(traducciones.get(
+                "06_bot_edit_plantilla_exceso",
+                "⚠️ **Cantidad excesiva (`{calorias} kcal`):** El tope máximo permitido por ingesta es de `2.200 kcal`.\n\n"
+                "👉 Por favor, reingresá una cantidad menor de unidades o escribí `/x` para cancelar."
+            ).replace("\\n", "\n").format(calorias=f"{cal_result:.0f}"))
+            return
+
+        desc_base = item_actual.get('desc_base', def_comida_text)
+        mult_str = f"{int(nuevo_valor)}" if nuevo_valor.is_integer() else f"{nuevo_valor}"
+        descripcion_final = f"{desc_base} x {mult_str}"
+
+        item_actual['alimento'] = descripcion_final
+        item_actual['alimento_display'] = descripcion_final
+        item_actual['peso'] = item_actual.get('peso_base', 0) * nuevo_valor
+        item_actual['calorias'] = cal_result
+        item_actual['proteinas'] = item_actual.get('prot_base', 0) * nuevo_valor
+        item_actual['grasas'] = item_actual.get('gras_base', 0) * nuevo_valor
+        item_actual['carbohidratos'] = item_actual.get('carb_base', 0) * nuevo_valor
+        item_actual['fibras'] = item_actual.get('fibr_base', 0) * nuevo_valor
+
+        context.user_data['pending_items'][item_index] = item_actual
+        context.user_data.pop('awaiting_edit_item_val', None)
+        context.user_data.pop('editing_item_idx', None)
+        await render_confirmation_screen(update, context)
+        return
+
+    # --- 3. CÓDIGO DE BARRAS (Solo peso en gramos > 0 y <= 2200 kcal) ---
+    if es_codigo_barras:
+        if not es_solo_numero or nuevo_valor <= 0:
+            await _pedir_reingreso(traducciones.get(
+                "06_bot_edit_barra_invalido",
+                "⚠️ **Peso inválido:** Para un producto de código de barras debés ingresar un **número mayor a 0** con el peso en gramos (ej: `150`).\n\n"
+                "👉 Por favor, reingresá el peso en gramos o escribí `/x` para cancelar."
+            ).replace("\\n", "\n"))
+            return
+
+    # --- 4. COMIDA NORMAL (Número de gramos o nueva descripción por IA) ---
     if es_solo_numero:
-        if momento_actual == 'Actividad':
-            # --- SOLUCIÓN 1 Y 2: REEMPLAZO DIRECTO Y TOPE PARA ACTIVIDADES ---
-            if nuevo_valor > 1000:
-                txt_exceso = traducciones.get(
-                    "06_bot_act_limite_superado",
-                    "⚠️ **Límite de actividad superado**\n\nEl gasto energético ingresado supera el límite máximo permitido por registro (1.000 kcal)."
-                ).replace('\\n', '\n')
-                msg = await context.bot.send_message(chat_id=chat_id, text=txt_exceso, parse_mode="Markdown")
-                await asyncio.sleep(4)
-                try: await msg.delete()
-                except: pass
-                return  # Cortamos acá para que el usuario ingrese un número lógico
+        if nuevo_valor <= 0:
+            await _pedir_reingreso(traducciones.get(
+                "06_bot_edit_peso_invalido",
+                "⚠️ **Peso inválido:** El peso en gramos debe ser un número mayor a `0` (ej: `150`).\n\n"
+                "👉 Por favor, reingresá el valor o escribí `/x` para cancelar."
+            ).replace("\\n", "\n"))
+            return
 
-            item_actual['calorias'] = -abs(nuevo_valor)
-            item_actual['peso'] = 0
-            item_actual['proteinas'] = 0
-            item_actual['grasas'] = 0
-            item_actual['carbohidratos'] = 0
-            item_actual['fibras'] = 0
-            
-        elif es_plantilla:
-            mult = nuevo_valor
-            
-            # --- TOPE DE SEGURIDAD PARA COMIDAS (PLANTILLAS) ---
-            if item_actual.get('cal_base', 0) * mult > 2200:
-                txt_exceso = traducciones.get("06_bot_comida_limite_superado", "⚠️ **Cantidad excesiva detectada**\n\nEl registro supera el límite razonable (2.200 kcal).").replace('\\n', '\n')
-                msg = await context.bot.send_message(chat_id=chat_id, text=txt_exceso, parse_mode="Markdown")
-                await asyncio.sleep(4)
-                try: await msg.delete()
-                except: pass
-                return
-            
-            desc_base = item_actual.get('desc_base', def_comida_text)
-            mult_str = f"{int(mult)}" if mult.is_integer() else f"{mult}"
-            descripcion_final = f"{desc_base} x {mult_str}"
-            
-            item_actual['alimento'] = descripcion_final
-            item_actual['alimento_display'] = descripcion_final
-            item_actual['peso'] = item_actual.get('peso_base', 0) * mult
-            item_actual['calorias'] = item_actual.get('cal_base', 0) * mult
-            item_actual['proteinas'] = item_actual.get('prot_base', 0) * mult
-            item_actual['grasas'] = item_actual.get('gras_base', 0) * mult
-            item_actual['carbohidratos'] = item_actual.get('carb_base', 0) * mult
-            item_actual['fibras'] = item_actual.get('fibr_base', 0) * mult
-        else:
-            peso_anterior = float(item_actual.get('peso', 1))
-            if peso_anterior <= 0: peso_anterior = 1.0
-            factor = nuevo_valor / peso_anterior
-            
-            # --- TOPE DE SEGURIDAD PARA COMIDAS (POR GRAMOS) ---
-            if float(item_actual.get('calorias', 0)) * factor > 2200:
-                txt_exceso = traducciones.get("06_bot_comida_limite_superado", "⚠️ **Cantidad excesiva detectada**\n\nEl registro supera el límite razonable (2.200 kcal).").replace('\\n', '\n')
-                msg = await context.bot.send_message(chat_id=chat_id, text=txt_exceso, parse_mode="Markdown")
-                await asyncio.sleep(4)
-                try: await msg.delete()
-                except: pass
-                return
+        peso_anterior = float(item_actual.get('peso', 1))
+        if peso_anterior <= 0:
+            peso_anterior = 1.0
+        factor = nuevo_valor / peso_anterior
+        cal_result = float(item_actual.get('calorias', 0)) * factor
 
-            item_actual['peso'] = nuevo_valor
-            item_actual['calorias'] = float(item_actual.get('calorias', 0)) * factor
-            item_actual['proteinas'] = float(item_actual.get('proteinas', 0)) * factor
-            item_actual['grasas'] = float(item_actual.get('grasas', 0)) * factor
-            item_actual['carbohidratos'] = float(item_actual.get('carbohidratos', 0)) * factor
-            item_actual['fibras'] = float(item_actual.get('fibras', 0)) * factor
-        
+        if cal_result > 2200:
+            await _pedir_reingreso(traducciones.get(
+                "06_bot_edit_peso_exceso",
+                "⚠️ **Cantidad excesiva (`{calorias} kcal`):** Con `{peso} g` se supera el límite máximo permitido por ingesta (`2.200 kcal`).\n\n"
+                "👉 Por favor, reingresá un peso menor en gramos o escribí `/x` para cancelar."
+            ).replace("\\n", "\n").format(calorias=f"{cal_result:.0f}", peso=f"{nuevo_valor:.0f}"))
+            return
+
+        item_actual['peso'] = nuevo_valor
+        item_actual['calorias'] = cal_result
+        item_actual['proteinas'] = float(item_actual.get('proteinas', 0)) * factor
+        item_actual['grasas'] = float(item_actual.get('grasas', 0)) * factor
+        item_actual['carbohidratos'] = float(item_actual.get('carbohidratos', 0)) * factor
+        item_actual['fibras'] = float(item_actual.get('fibras', 0)) * factor
+
         context.user_data['pending_items'][item_index] = item_actual
         context.user_data.pop('awaiting_edit_item_val', None)
         context.user_data.pop('editing_item_idx', None)
         await render_confirmation_screen(update, context)
     else:
         txt_reanalizando = traducciones.get("06_bot_reanalizando_desc_ia", "🤖 Re-analizando descripción con IA...")
-        msg_analizando = await update.message.reply_text(txt_reanalizando)
+        msg_analizando = await context.bot.send_message(chat_id=chat_id, text=txt_reanalizando)
         try:
-            data = await analizar_con_ia(raw_text, user_id)
+            data = await analizar_con_ia(raw_text, user_id, msg_obj=msg_analizando)
+            tipo_res = str(data.get("tipo", "")).strip().upper()
             nuevos_items = data.get("items", [])
-            if nuevos_items:
-                nuevo_item = nuevos_items[0]
-                item_actual['alimento'] = nuevo_item.get('alimento', raw_text)
-                item_actual['alimento_display'] = nuevo_item.get('alimento', raw_text)
-                item_actual['peso'] = float(nuevo_item.get('peso', 0))
-                item_actual['calorias'] = float(nuevo_item.get('calorias', 0))
-                item_actual['proteinas'] = float(nuevo_item.get('proteinas', 0))
-                item_actual['grasas'] = float(nuevo_item.get('grasas', 0))
-                item_actual['carbohidratos'] = float(nuevo_item.get('carbohidratos', 0))
-                item_actual['fibras'] = float(nuevo_item.get('fibras', 0))
-                context.user_data['pending_items'][item_index] = item_actual
-            
+
+            if tipo_res == "LIMITE":
+                context.user_data.pop('awaiting_edit_item_val', None)
+                context.user_data.pop('editing_item_idx', None)
+                return
+
+            if tipo_res in ("RECHAZO", "ERROR_IA") or not nuevos_items:
+                try: await msg_analizando.delete()
+                except Exception: pass
+                await _pedir_reingreso(traducciones.get(
+                    "06_bot_edit_ia_no_interp",
+                    "⚠️ **No se pudo interpretar el alimento ingresado:** Asegurate de escribir un alimento válido o un peso en gramos (ej: `150` o `200g de pollo a la plancha`).\n\n"
+                    "👉 Reingresá el dato o escribí `/x` para cancelar."
+                ).replace("\\n", "\n"))
+                return
+
+            nuevo_item = nuevos_items[0]
+            cal_nueva = float(nuevo_item.get('calorias', 0))
+            if cal_nueva > 2200:
+                try: await msg_analizando.delete()
+                except Exception: pass
+                await _pedir_reingreso(traducciones.get(
+                    "06_bot_edit_ia_exceso",
+                    "⚠️ **Cantidad excesiva (`{calorias} kcal`):** El alimento ingresado supera el límite de `2.200 kcal` por ingesta.\n\n"
+                    "👉 Reingresá una porción más pequeña o escribí `/x` para cancelar."
+                ).replace("\\n", "\n").format(calorias=f"{cal_nueva:.0f}"))
+                return
+
+            item_actual['alimento'] = nuevo_item.get('alimento', raw_text)
+            item_actual['alimento_display'] = nuevo_item.get('alimento', raw_text)
+            item_actual['peso'] = float(nuevo_item.get('peso', 0))
+            item_actual['calorias'] = cal_nueva
+            item_actual['proteinas'] = float(nuevo_item.get('proteinas', 0))
+            item_actual['grasas'] = float(nuevo_item.get('grasas', 0))
+            item_actual['carbohidratos'] = float(nuevo_item.get('carbohidratos', 0))
+            item_actual['fibras'] = float(nuevo_item.get('fibras', 0))
+            context.user_data['pending_items'][item_index] = item_actual
+
             context.user_data.pop('awaiting_edit_item_val', None)
             context.user_data.pop('editing_item_idx', None)
             try: await msg_analizando.delete()
-            except: pass
+            except Exception: pass
             await render_confirmation_screen(update, context)
-            
+
         except Exception as e:
             txt_err = traducciones.get("06_bot_err_reanalizar", "❌ Error al re-analizar: {e}").format(e=e)
             await msg_analizando.edit_text(txt_err)
             context.user_data.pop('awaiting_edit_item_val', None)
             context.user_data.pop('editing_item_idx', None)
-                                    
+
 async def _sub_manejar_plantilla_comida(update: Update, context: ContextTypes.DEFAULT_TYPE, raw_text, user_id):
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
@@ -3769,7 +3903,7 @@ async def _sub_manejar_plantilla_comida(update: Update, context: ContextTypes.DE
     except ValueError:
         mult = 1.0
 
-    plantillas = obtener_comidas_usuario(user_id)
+    plantillas = await asyncio.to_thread(obtener_comidas_usuario, user_id)
     plantilla = next((p for p in plantillas if str(p.get('Nombre', '')).strip().upper() == nombre_plantilla), None)
 
     if plantilla:
@@ -3961,7 +4095,7 @@ async def callback_btn_guardar_registro(update: Update, context: ContextTypes.DE
 
     if items and fecha and momento:
         tipo_registro = "Actividad" if momento == "Actividad" else "Comida"
-        guardar_ingesta_db(user_id, items, fecha, momento, tipo=tipo_registro)
+        await asyncio.to_thread(guardar_ingesta_db, user_id, items, fecha, momento, tipo=tipo_registro)
 
         # Limpiamos los datos pendientes inmediatamente después de guardar
         context.user_data.pop('pending_items', None)

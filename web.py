@@ -1,3 +1,4 @@
+import re
 from flask import render_template_string, request, jsonify, send_from_directory
 import os
 import json
@@ -16,9 +17,12 @@ from bot8a import (
     guardar_comida_precargada_db,
     registrar_evento_web_db,   
     verificar_limite_diario_ia,
-    MODELO_TEXTO, 
-    MODELO_RESPALDO, 
-    MODELO_EMERGENCIA,
+    API_KEY_GROQ,
+    API_KEY_ROUTER,
+    GROQ_MODELO_1,
+    GROQ_MODELO_2,
+    ROUTER_TEXTO,
+    ROUTER_RESPALDO,
     notificar_fallo_modelo_admin
 )
 
@@ -208,16 +212,20 @@ HTML_CALCULADORA_RECETAS = """
 </head>
 <body>
 
-<div id="loadingLang" data-var="_02_loading_lang" style="display:none; position:fixed; top:20px; right:20px; background:#1e293b; color:white; padding:12px 20px; border-radius:30px; z-index:9999; font-size:0.85rem; font-weight:600; box-shadow: 0 10px 25px rgba(0,0,0,0.2);">
+<div id="loadingLang" data-var="02_loading_lang" style="display:none; position:fixed; top:20px; right:20px; background:#1e293b; color:white; padding:12px 20px; border-radius:30px; z-index:9999; font-size:0.85rem; font-weight:600; box-shadow: 0 10px 25px rgba(0,0,0,0.2);">
     ⏳ Cargando idioma...
 </div>
+
+<button id="btnDetenerAudio" onclick="detenerAudioguia()" style="display:none; position:fixed; bottom:24px; right:24px; background:#ef4444; color:white; border:none; padding:12px 20px; border-radius:30px; z-index:9999; font-size:0.9rem; font-weight:600; cursor:pointer; box-shadow: 0 10px 25px rgba(239,68,68,0.4);">
+    <span data-var="02_btn_detener_audio">⏹️ Detener Audioguía</span>
+</button>
 
 <header>
     <div class="nav-container">
 
         <!-- Renglón 1: Logo y Título -->
         <div class="nav-row-1" style="justify-content: flex-start; padding-left: 10px;">
-            <a href="https://t.me/mi_control_dieta_bot" target="_blank" style="display: flex; align-items: center; text-decoration: none;">
+            <a href="https://t.me/IANutriBot_start_bot" target="_blank" style="display: flex; align-items: center; text-decoration: none;">
                 <img src="{{ url_for('static', filename='logo.png') }}" class="logo-img" alt="Logo" onerror="this.style.display='none'" style="position: relative; margin-right: 15px;">
                 <h1 class="site-title">IA NutriBot</h1>
             </a>
@@ -225,23 +233,23 @@ HTML_CALCULADORA_RECETAS = """
 
         <!-- Renglón 2: Índice de páginas -->
         <div class="nav-row-2" id="nav-links">
-            <a id="nav-inicio" onclick="showSection('inicio')" class="active" data-var="_02_menu_inicio">Inicio</a>
-            <a id="nav-ingreso" onclick="showSection('ingreso')" data-var="_02_menu_ingreso">Ingreso</a>
-            <a id="nav-salud" onclick="showSection('salud')" data-var="_02_menu_salud">Salud y Perfil</a>
-            <a id="nav-informes" onclick="showSection('informes')" data-var="_02_menu_informes">Informes</a>
-            <a id="nav-calculadora_info" onclick="showSection('calculadora_info')" data-var="_02_menu_calculadora_info">Precargadas</a>
-            <a id="nav-alta" onclick="showSection('alta')" data-var="_02_menu_alta">Alta</a>
-            <a id="nav-comandos" onclick="showSection('comandos')" data-var="_02_menu_comandos">Comandos</a>
-            <a id="nav-faq" onclick="showSection('faq')" data-var="_02_menu_faq">FAQ</a>
-            <a id="nav-terminos" onclick="showSection('terminos')" data-var="_02_menu_terminos">Legal</a>
+            <a id="nav-inicio" onclick="showSection('inicio')" class="active" data-var="02_menu_inicio">Inicio</a>
+            <a id="nav-ingreso" onclick="showSection('ingreso')" data-var="02_menu_ingreso">Ingreso</a>
+            <a id="nav-salud" onclick="showSection('salud')" data-var="02_menu_salud">Salud y Perfil</a>
+            <a id="nav-informes" onclick="showSection('informes')" data-var="02_menu_informes">Informes</a>
+            <a id="nav-calculadora_info" onclick="showSection('calculadora_info')" data-var="02_menu_calculadora_info">Precargadas</a>
+            <a id="nav-alta" onclick="showSection('alta')" data-var="02_menu_alta">Alta</a>
+            <a id="nav-comandos" onclick="showSection('comandos')" data-var="02_menu_comandos">Comandos</a>
+            <a id="nav-faq" onclick="showSection('faq')" data-var="02_menu_faq">FAQ</a>
+            <a id="nav-terminos" onclick="showSection('terminos')" data-var="02_menu_terminos">Legal</a>
             {% if user_id %}
-            <a id="nav-calculadora" onclick="showSection('calculadora')" data-var="_02_menu_calculadora">Calculadora Web</a>
+            <a id="nav-calculadora" onclick="showSection('calculadora')" data-var="02_menu_calculadora">Calculadora Web</a>
             {% endif %}
         </div>
 
         <!-- Renglón 3: Telegram y Banderas -->
         <div class="nav-row-3">
-            <a href="https://t.me/mi_control_dieta_bot" target="_blank" class="telegram-link">
+            <a href="https://t.me/IANutriBot_start_bot" target="_blank" class="telegram-link">
                 <img src="{{ url_for('static', filename='telegram.png') }}" alt="Telegram" class="tg-icon-img" onerror="this.outerHTML='<span style=\'font-size:18px;\'>✈️</span>'">
                 <span>Telegram</span>
             </a>
@@ -254,143 +262,144 @@ HTML_CALCULADORA_RECETAS = """
     <!-- INICIO -->
     <div id="section-inicio" class="section-content active">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_inicio_tit">BIENVENIDO A IA NUTRIBOT</span></h2>
-            <h4 class="page-subtitle" data-var="_02_inicio_sub">La forma más simple, rápida y segura de llevar el control de tu alimentación.</h4>
+            <h2 class="page-title"><span data-var="02_inicio_tit">BIENVENIDO A IA NUTRIBOT</span></h2>
+            <h4 class="page-subtitle" data-var="02_inicio_sub">La forma más simple, rápida y segura de llevar el control de tu alimentación.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_inicio_b1">⭐ <b>Facilidad total:</b> Olvidate de instalar apps con permisos para acceder a tus datos personales. IA NutriBot funciona 100% dentro de tu Telegram. No necesitas descargar ni instalar ninguna aplicación extra.</p>
-            <p class="page-bullet" data-var="_02_inicio_b2">⭐ <b>Privacidad y rapidez:</b> Es totalmente anónimo. No te pedimos registros, ni contraseñas para que puedas ingresar. Te das de alta unicamente con tus datos biometricos.</p>
-            <p class="page-bullet" data-var="_02_inicio_b3">⭐ <b>Carga inteligente:</b> Olvídate de buscar ingredientes a mano. Para ingresar tus comidas solo necesitas enviar foto, audio o texto. IA NutriBot se encarga del resto calcula calorias, fibras, hidratos, grasas, etc.</p>
-            <p class="page-bullet" data-var="_02_inicio_b4">⭐ <b>Registro automático:</b> Toda tu información se guarda de forma segura en una base de datos para llevar tu historial sin que tengas que anotar nada.</p>
-            <p class="page-bullet" data-var="_02_inicio_b5">⭐ <b>Evolución constante:</b> Genera informes automáticos semanales y 2 veces por mes el resumen mensual con la estimación de variación de peso que vas a recibir directamente en tu Telegram.</p>
-            <h3 class="page-footer" data-var="_02_inicio_foot">¡Nunca fue tan fácil llevar tu control nutricional!</h3>
+            <p class="page-bullet" data-var="02_inicio_b1">⭐ <b>Facilidad total:</b> Olvidate de instalar apps con permisos para acceder a tus datos personales. IA NutriBot funciona 100% dentro de tu Telegram. No necesitas descargar ni instalar ninguna aplicación extra.</p>
+            <p class="page-bullet" data-var="02_inicio_b2">⭐ <b>Privacidad y rapidez:</b> Es totalmente anónimo. No te pedimos registros, ni contraseñas para que puedas ingresar. Te das de alta unicamente con tus datos biometricos.</p>
+            <p class="page-bullet" data-var="02_inicio_b3">⭐ <b>Carga inteligente:</b> Olvídate de buscar ingredientes a mano. Para ingresar tus comidas solo necesitas enviar foto, audio o texto. IA NutriBot se encarga del resto calcula calorias, fibras, hidratos, grasas, etc.</p>
+            <p class="page-bullet" data-var="02_inicio_b4">⭐ <b>Registro automático:</b> Toda tu información se guarda de forma segura en una base de datos para llevar tu historial sin que tengas que anotar nada.</p>
+            <p class="page-bullet" data-var="02_inicio_b5">⭐ <b>Evolución constante:</b> Genera informes automáticos semanales y 2 veces por mes el resumen mensual con la estimación de variación de peso que vas a recibir directamente en tu Telegram.</p>
+            <h3 class="page-footer" data-var="02_inicio_foot">¡Nunca fue tan fácil llevar tu control nutricional!</h3>
         </div>
     </div>
 
     <!-- INGRESO -->
     <div id="section-ingreso" class="section-content">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_ingreso_tit">INGRESO DE COMIDAS</span></h2>
-            <h4 class="page-subtitle" data-var="_02_ingreso_sub">Todas las opciones para registrar tu alimentación de manera fácil, rápida y segura.</h4>
+            <h2 class="page-title"><span data-var="02_ingreso_tit">INGRESO DE COMIDAS</span></h2>
+            <h4 class="page-subtitle" data-var="02_ingreso_sub">Todas las opciones para registrar tu alimentación de manera fácil, rápida y segura.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_ingreso_b1">⭐ <b>Por Foto:</b> Solo envía una imagen de tu celu o una foto de tu plato y la Inteligencia Artificial hará el cálculo.</p>
-            <p class="page-bullet" data-var="_02_ingreso_b2">⭐ <b>Por Audio:</b> Háblale coloquialmente a IA NutriBot te va a entender y extraer los valores de tus comidas. Por ejemplo decile "Café con leche con 2 medialunas" ¡El bot lo procesa al instante!</p>
-            <p class="page-bullet" data-var="_02_ingreso_b3">⭐ <b>Por Texto:</b> Simplemente escribe contando qué comiste. El bot te va a presentar un menú interactivo para confirmar, modificar y seleccionar la fecha y el momento de la ingesta.</p>
-            <p class="page-bullet" data-var="_02_ingreso_b4">⭐ <b>Por Código de Barras:</b> Le podes enviar una foto del código del producto que vas a consumir. IA NutriBot calculará automáticamente sus valores nutricionales y te los presenta en pantalla.</p>
-            <p class="page-bullet" data-var="_02_ingreso_b5">⭐ <b>Con Planilla Precargada:</b> Si buscas exactitud en tus calculos nutricionales tenes a tu disposición la calculadora de recetas para calcular los valores exactos ingresando los ingredientes de una comida, y cargarla en tu planilla personalizada.</p>
-            <p class="page-bullet" data-var="_02_ingreso_b6">⭐ <b>Totalmente Editable:</b> ¿Necesitas hacer un ajuste? Cualquier registro que hagas es 100% editable, tanto en la descripción del alimento como en su peso o cantidad.</p>
-            <p class="page-bullet" data-var="_02_ingreso_b7">⭐ <b>Corrección de errores:</b> Si por error cargaste mal una comida el sistema te permite mediante un menu interactivo solucionar el error!</p>
-            <h3 class="page-footer" data-var="_02_ingreso_foot">¡Empieza ahora mismo enviando tu primera comida!</h3>
+            <p class="page-bullet" data-var="02_ingreso_b1">⭐ <b>Por Foto:</b> Solo envía una imagen de tu celu o una foto de tu plato y la Inteligencia Artificial hará el cálculo.</p>
+            <p class="page-bullet" data-var="02_ingreso_b2">⭐ <b>Por Audio:</b> Háblale coloquialmente a IA NutriBot te va a entender y extraer los valores de tus comidas. Por ejemplo decile "Café con leche con 2 medialunas" ¡El bot lo procesa al instante!</p>
+            <p class="page-bullet" data-var="02_ingreso_b3">⭐ <b>Por Texto:</b> Simplemente escribe contando qué comiste. El bot te va a presentar un menú interactivo para confirmar, modificar y seleccionar la fecha y el momento de la ingesta.</p>
+            <p class="page-bullet" data-var="02_ingreso_b4">⭐ <b>Por Código de Barras:</b> Le podes enviar una foto del código del producto que vas a consumir. IA NutriBot calculará automáticamente sus valores nutricionales y te los presenta en pantalla.</p>
+            <p class="page-bullet" data-var="02_ingreso_b5">⭐ <b>Con Planilla Precargada:</b> Si buscas exactitud en tus calculos nutricionales tenes a tu disposición la calculadora de recetas para calcular los valores exactos ingresando los ingredientes de una comida, y cargarla en tu planilla personalizada.</p>
+            <p class="page-bullet" data-var="02_ingreso_b6">⭐ <b>Totalmente Editable:</b> ¿Necesitas hacer un ajuste? Cualquier registro que hagas es 100% editable, tanto en la descripción del alimento como en su peso o cantidad.</p>
+            <p class="page-bullet" data-var="02_ingreso_b7">⭐ <b>Corrección de errores:</b> Si por error cargaste mal una comida el sistema te permite mediante un menu interactivo solucionar el error!</p>
+            <h3 class="page-footer" data-var="02_ingreso_foot">¡Empieza ahora mismo enviando tu primera comida!</h3>
         </div>
     </div>
 
     <!-- SALUD -->
     <div id="section-salud" class="section-content">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_salud_tit">SALUD, ACTIVIDAD Y PERFIL</span></h2>
-            <h4 class="page-subtitle" data-var="_02_salud_sub">Lleva un registro integral de tu bienestar y mantén tus datos siempre al día.</h4>
+            <h2 class="page-title"><span data-var="02_salud_tit">SALUD, ACTIVIDAD Y PERFIL</span></h2>
+            <h4 class="page-subtitle" data-var="02_salud_sub">Lleva un registro integral de tu bienestar y mantén tus datos siempre al día.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_salud_b1">⭐ <b>Presión Arterial:</b> Registra tus mediciones escribiendo los valores manualmente o, de forma mucho más directa, enviando una foto de un tensiómetro digital. ¡IA NutriBot leerá los números automáticamente!</p>
-            <p class="page-bullet" data-var="_02_salud_b2">⭐ <b>Actividades Físicas:</b> Olvídate de estructuras y comandos fijos. Solo manda un mensaje de texto o audio contándole qué ejercicio hiciste y por cuánto tiempo. Ia NutrBot lo interpretará y calculará tu gasto calórico al instante teniendo en cuenta tus datos biometricos y se incorporan a tu base de datos.</p>
-            <p class="page-bullet" data-var="_02_salud_b3">⭐ <b>Valores Biométricos:</b> Tu cuerpo cambia y tus datos también. Puedes actualizar tu peso, medidas y cualquier otro parámetro utilizando el menú interactivo.</p>
-            <p class="page-bullet" data-var="_02_salud_b4">⭐ <b>Seguimiento profesional:</b> Ingresando el ID de tu medico, va a poder realizar el seguimiento de tu evolucion al instante.</p>
-            <h3 class="page-footer" data-var="_02_salud_foot">¡El control de tu salud ahora la tendrás en la palma de tu mano!</h3>
+            <p class="page-bullet" data-var="02_salud_b1">⭐ <b>Presión Arterial:</b> Registra tus mediciones escribiendo los valores manualmente o, de forma mucho más directa, enviando una foto de un tensiómetro digital. ¡IA NutriBot leerá los números automáticamente!</p>
+            <p class="page-bullet" data-var="02_salud_b2">⭐ <b>Actividades Físicas:</b> Olvídate de estructuras y comandos fijos. Solo manda un mensaje de texto o audio contándole qué ejercicio hiciste y por cuánto tiempo. Ia NutrBot lo interpretará y calculará tu gasto calórico al instante teniendo en cuenta tus datos biometricos y se incorporan a tu base de datos.</p>
+            <p class="page-bullet" data-var="02_salud_b3">⭐ <b>Valores Biométricos:</b> Tu cuerpo cambia y tus datos también. Puedes actualizar tu peso, medidas y cualquier otro parámetro utilizando el menú interactivo.</p>
+            <p class="page-bullet" data-var="02_salud_b4">⭐ <b>Seguimiento profesional:</b> Ingresando el ID de tu medico, va a poder realizar el seguimiento de tu evolucion al instante.</p>
+            <h3 class="page-footer" data-var="02_salud_foot">¡El control de tu salud ahora la tendrás en la palma de tu mano!</h3>
         </div>
     </div>
 
     <!-- INFORMES -->
     <div id="section-informes" class="section-content">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_info_tit">INFORMES, ESTADÍSTICAS Y CONTROL</span></h2>
-            <h4 class="page-subtitle" data-var="_02_info_sub">Visualiza tu progreso con resúmenes detallados y mantén tu registro siempre al día.</h4>
+            <h2 class="page-title"><span data-var="02_info_tit">INFORMES, ESTADÍSTICAS Y CONTROL</span></h2>
+            <h4 class="page-subtitle" data-var="02_info_sub">Visualiza tu progreso con resúmenes detallados y mantén tu registro siempre al día.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_info_b1">⭐ <b>Historial Seguro:</b> El bot acumula y guarda automáticamente todos tus datos, creando un historial completo sin que tengas que anotar nada.</p>
-            <p class="page-bullet" data-var="_02_info_b2">⭐ <b>Control de Ingestas Faltantes:</b> Si te olvidas de cargar alguna de las cuatro comidas principales, no hay problema. El bot realiza un relevamiento automático dos veces al día sobre tus últimas 48 horas y te avisa para que mantengas tu registro completo.</p>
-            <p class="page-bullet" data-var="_02_info_b3">⭐ <b>Informes Automáticos:</b> Sin que tengas que pedirlo, el sistema te enviará periódicamente tu resumen de evolución: dos informes mensuales y un informe semanal los dias martes.</p>
-            <p class="page-bullet" data-var="_02_info_b4">⭐ <b>Descargas Manuales a Demanda:</b> ¿Quieres ver tus números en este instante? Puedes solicitar y descargar tus estadísticas de comidas en cualquier momento, eligiendo el formato diario, semanal o mensual.</p>
-            <p class="page-bullet" data-var="_02_info_b5">⭐ <b>Consultas Naturales:</b> Puedes preguntarle a la IA en cualquier momento como si fuera un amigo. Manda un audio diciendo "¿Qué comí hoy?" o "¿Qué cené el 15 de agosto?" y el bot buscará en tu historial al instante.</p>
-            <p class="page-bullet" data-var="_02_info_b6">⭐ <b>Resumen de Presión Arterial:</b> También tienes la opción de acceder de forma manual al reporte mensual de todas tus mediciones de presión, ideal para compartirlo con tu médico.</p>
-            <h3 class="page-footer" data-var="_02_info_foot">¡Toda tu evolución nutricional la recibís en tu Telegram en PDF!</h3>
+            <p class="page-bullet" data-var="02_info_b1">⭐ <b>Historial Seguro:</b> El bot acumula y guarda automáticamente todos tus datos, creando un historial completo sin que tengas que anotar nada.</p>
+            <p class="page-bullet" data-var="02_info_b2">⭐ <b>Control de Ingestas Faltantes:</b> Si te olvidas de cargar alguna de las cuatro comidas principales, no hay problema. El bot realiza un relevamiento automático dos veces al día sobre tus últimas 48 horas y te avisa para que mantengas tu registro completo.</p>
+            <p class="page-bullet" data-var="02_info_b3">⭐ <b>Informes Automáticos:</b> Sin que tengas que pedirlo, el sistema te enviará periódicamente tu resumen de evolución: dos informes mensuales y un informe semanal los dias martes.</p>
+            <p class="page-bullet" data-var="02_info_b4">⭐ <b>Descargas Manuales a Demanda:</b> ¿Quieres ver tus números en este instante? Puedes solicitar y descargar tus estadísticas de comidas en cualquier momento, eligiendo el formato diario, semanal o mensual.</p>
+            <p class="page-bullet" data-var="02_info_b5">⭐ <b>Consultas Naturales:</b> Puedes preguntarle a la IA en cualquier momento como si fuera un amigo. Manda un audio diciendo "¿Qué comí hoy?" o "¿Qué cené el 15 de agosto?" y el bot buscará en tu historial al instante.</p>
+            <p class="page-bullet" data-var="02_info_b6">⭐ <b>Resumen de Presión Arterial:</b> También tienes la opción de acceder de forma manual al reporte mensual de todas tus mediciones de presión, ideal para compartirlo con tu médico.</p>
+            <h3 class="page-footer" data-var="02_info_foot">¡Toda tu evolución nutricional la recibís en tu Telegram en PDF!</h3>
         </div>
     </div>
 
     <!-- PRECARGADAS -->
     <div id="section-calculadora_info" class="section-content">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_pre_tit">COMIDAS PRECARGADAS Y CALCULADORA WEB</span></h2>
-            <h4 class="page-subtitle" data-var="_02_pre_sub">Guarda tus recetas favoritas y agiliza tus registros diarios con nuestras herramientas avanzadas.</h4>
+            <h2 class="page-title"><span data-var="02_pre_tit">COMIDAS PRECARGADAS Y CALCULADORA WEB</span></h2>
+            <h4 class="page-subtitle" data-var="02_pre_sub">Guarda tus recetas favoritas y agiliza tus registros diarios con nuestras herramientas avanzadas.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_pre_b1">⭐ <b>Calculadora Nutricional Web:</b> Accede a nuestro módulo web interactivo exclusivo para registrar tus propias recetas caseras (como una pizza o una torta) o tus combinaciones de alimentos habituales.</p>
-            <p class="page-bullet" data-var="_02_pre_b2">⭐ <b>Cálculo Inteligente por Porciones:</b> Desde la calculadora, ingresas todos los ingredientes de tu preparación y le indicas si quieres dividirla por porciones o por fracciones de 100 gramos. IA NutriBot desglosará automáticamente las calorías y macronutrientes.</p>
-            <p class="page-bullet" data-var="_02_pre_b3">⭐ <b>Guardado Directo:</b> Una vez que la calculadora te muestra el desglose, puedes confirmar los valores y guardarlos directamente en tu planilla personal con un código único. ¡Así de fácil quedará indexada para usarla siempre que quieras!</p>
-            <p class="page-bullet" data-var="_02_pre_b4">⭐ <b>Comidas Precargadas:</b> Si ya tienes una receta o combinación guardada en tu base de datos (por ejemplo, tu desayuno habitual), puedes registrarla rápidamente. Solo envíale al bot un asterisco (*) seguido del código de la comida y la cantidad. Luego, podrás confirmar o modificar el momento, el día y las porciones.</p>
-            <h3 class="page-footer" data-var="_02_pre_foot">¡Exactitud y rapidez para tu salud!</h3>
+            <p class="page-bullet" data-var="02_pre_b1">⭐ <b>Calculadora Nutricional Web:</b> Accede a nuestro módulo web interactivo exclusivo para registrar tus propias recetas caseras (como una pizza o una torta) o tus combinaciones de alimentos habituales.</p>
+            <p class="page-bullet" data-var="02_pre_b2">⭐ <b>Cálculo Inteligente por Porciones:</b> Desde la calculadora, ingresas todos los ingredientes de tu preparación y le indicas si quieres dividirla por porciones o por fracciones de 100 gramos. IA NutriBot desglosará automáticamente las calorías y macronutrientes.</p>
+            <p class="page-bullet" data-var="02_pre_b3">⭐ <b>Guardado Directo:</b> Una vez que la calculadora te muestra el desglose, puedes confirmar los valores y guardarlos directamente en tu planilla personal con un código único. ¡Así de fácil quedará indexada para usarla siempre que quieras!</p>
+            <p class="page-bullet" data-var="02_pre_b4">⭐ <b>Comidas Precargadas:</b> Si ya tienes una receta o combinación guardada en tu base de datos (por ejemplo, tu desayuno habitual), puedes registrarla rápidamente. Solo envíale al bot un asterisco (*) seguido del código de la comida y la cantidad. Luego, podrás confirmar o modificar el momento, el día y las porciones.</p>
+            <h3 class="page-footer" data-var="02_pre_foot">¡Exactitud y rapidez para tu salud!</h3>
         </div>
     </div>
 
     <!-- ALTA -->
     <div id="section-alta" class="section-content">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_alta_tit">ALTA DE USUARIO Y PERFIL BIOMÉTRICO</span></h2>
-            <h4 class="page-subtitle" data-var="_02_alta_sub">Un proceso rapidísimo, 100% anónimo y diseñado exclusivamente para la exactitud de tus resultados.</h4>
+            <h2 class="page-title"><span data-var="02_alta_tit">ALTA DE USUARIO Y PERFIL BIOMÉTRICO</span></h2>
+            <h4 class="page-subtitle" data-var="02_alta_sub">Un proceso rapidísimo, 100% anónimo y diseñado exclusivamente para la exactitud de tus resultados.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_alta_b1">⭐ <b>Privacidad Total:</b> No te pedimos documento, ni correo electrónico, ni tarjetas de crédito, ni ningún dato personal sensible. Solo necesitas ingresar un nombre para tu ficha, pero puedes usar un apodo o simplemente poner dos letras si lo prefieres</p>
-            <p class="page-bullet" data-var="_02_alta_b2">⭐ <b>Datos Estrictamente Biométricos:</b> Las medidas corporales que te solicitamos en el alta (como tu altura, peso, perímetro de cintura y cuello) son esenciales únicamente para comprender tu contextura física real y garantizar la exactitud de tu plan.</p>
-            <p class="page-bullet" data-var="_02_alta_b3">⭐ <b>Cálculos de Precisión:</b> Para procesar tus requerimientos utilizamos fórmulas validadas internacionalmente, como el método de la Marina de los Estados Unidos, asegurando la mayor precisión científica en la estimación de tu masa magra.</p>
-            <p class="page-bullet" data-var="_02_alta_b4">⭐ <b>Tu Peso de Etapa:</b> Gracias a la exactitud de estos datos biométricos iniciales, IA NutriBot calcula de forma correcta tu "peso de etapa": un objetivo saludable, realista y a tu medida que te acompañará en tu evolución.</p>
-            <h3 class="page-footer" data-var="_02_alta_foot">¿Ya estas listo para iniciar un camino saludable?</h3>
+            <p class="page-bullet" data-var="02_alta_b1">⭐ <b>Privacidad Total:</b> No te pedimos documento, ni correo electrónico, ni tarjetas de crédito, ni ningún dato personal sensible. Solo necesitas ingresar un nombre para tu ficha, pero puedes usar un apodo o simplemente poner dos letras si lo prefieres</p>
+            <p class="page-bullet" data-var="02_alta_b2">⭐ <b>Datos Estrictamente Biométricos:</b> Las medidas corporales que te solicitamos en el alta (como tu altura, peso, perímetro de cintura y cuello) son esenciales únicamente para comprender tu contextura física real y garantizar la exactitud de tu plan.</p>
+            <p class="page-bullet" data-var="02_alta_b3">⭐ <b>Cálculos de Precisión:</b> Para procesar tus requerimientos utilizamos fórmulas validadas internacionalmente, como el método de la Marina de los Estados Unidos, asegurando la mayor precisión científica en la estimación de tu masa magra.</p>
+            <p class="page-bullet" data-var="02_alta_b4">⭐ <b>Tu Peso de Etapa:</b> Gracias a la exactitud de estos datos biométricos iniciales, IA NutriBot calcula de forma correcta tu "peso de etapa": un objetivo saludable, realista y a tu medida que te acompañará en tu evolución.</p>
+            <h3 class="page-footer" data-var="02_alta_foot">¿Ya estas listo para iniciar un camino saludable?</h3>
         </div>
     </div>
 
     <!-- COMANDOS -->
     <div id="section-comandos" class="section-content">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_cmd_tit">GUÍA COMPLETA DE COMANDOS</span></h2>
-            <h4 class="page-subtitle" data-var="_02_cmd_sub">Accede rápidamente a todas las funciones y estadísticas del bot escribiendo estos comandos en el chat.</h4>
+            <h2 class="page-title"><span data-var="02_cmd_tit">GUÍA COMPLETA DE COMANDOS</span></h2>
+            <h4 class="page-subtitle" data-var="02_cmd_sub">Accede rápidamente a todas las funciones y estadísticas del bot escribiendo estos comandos en el chat.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_cmd_b1">⭐ <b>/alta:</b> Inicia el proceso de apertura y configuración de tu cuenta ingresando tus datos biométricos iniciales.</p>
-            <p class="page-bullet" data-var="_02_cmd_b2">⭐ <b>/barra:</b> Desglosa la información nutricional de un producto comestible ingresando su código de barras.</p>
-            <p class="page-bullet" data-var="_02_cmd_b3">⭐ <b>/borracomida:</b> Elimina comidas o recetas predeterminadas que hayas guardado previamente en tu planilla personal.</p>
-            <p class="page-bullet" data-var="_02_cmd_b4">⭐ <b>/comidas:</b> Muestra tu planilla de comidas precargadas y te permite descargar la lista completa en formato PDF.</p>
-            <p class="page-bullet" data-var="_02_cmd_b5">⭐ <b>/dia:</b> Presenta tus ingestas de un dia específico mediante un teclado interactivo y genera un reporte específico en PDF.</p>
-            <p class="page-bullet" data-var="_02_cmd_b6">⭐ <b>/eliminar:</b> Te permite borrar registros de ingestas y actividades físicas de fechas pasadas mediante un menu interactivo.</p>
-            <p class="page-bullet" data-var="_02_cmd_b7">⭐ <b>/GET:</b> Calibra y actualiza tu Gasto Energético Total utilizando los datos de un reloj inteligente.</p>
-            <p class="page-bullet" data-var="_02_cmd_b8">⭐ <b>/inicio:</b> Muestra la guía rápida de uso, el resumen principal de comandos y te da acceso al manual en PDF.</p>
-            <p class="page-bullet" data-var="_02_cmd_b9">⭐ <b>/mes:</b> Genera tu reporte mensual detallado de calorías y macronutrientes, listo para descargar en PDF.</p>
-            <p class="page-bullet" data-var="_02_cmd_b10">⭐ <b>/pago:</b> Te permite elegir tu plan de suscripción y acceder a las promociones de pago vigentes.</p>
-            <p class="page-bullet" data-var="_02_cmd_b11">⭐ <b>/perfil:</b> Abre un menú interactivo para la actualización de tus datos biométricos y ajustes de cuenta.</p>
-            <p class="page-bullet" data-var="_02_cmd_b12">⭐ <b>/peso:</b> Inicia el registro o el control periódico de tu evolución de peso mensual.</p>
-            <p class="page-bullet" data-var="_02_cmd_b13">⭐ <b>/presi:</b> Herramienta para registrar nuevas mediciones y consultar tu historial de presión arterial.</p>
-            <p class="page-bullet" data-var="_02_cmd_b14">⭐ <b>/receta:</b> Abre el acceso a la Calculadora Web interactiva para registrar y guardar tus propias comidas elaboradas.</p>
-            <p class="page-bullet" data-var="_02_cmd_b15">⭐ <b>/semana:</b> Muestra en pantalla tus estadísticas nutricionales semanales (calorías, fibras, proteínas, etc.).</p>
-            <p class="page-bullet" data-var="_02_cmd_b16">⭐ <b>/x:</b> Cancela inmediatamente cualquier comando o proceso que esté en curso.</p>
+            <p class="page-bullet" data-var="02_cmd_b1">⭐ <b>/alta:</b> Inicia el proceso de apertura y configuración de tu cuenta ingresando tus datos biométricos iniciales.</p>
+            <p class="page-bullet" data-var="02_cmd_b2">⭐ <b>/barra:</b> Desglosa la información nutricional de un producto comestible ingresando su código de barras.</p>
+            <p class="page-bullet" data-var="02_cmd_b3">⭐ <b>/borracomida:</b> Elimina comidas o recetas predeterminadas que hayas guardado previamente en tu planilla personal.</p>
+            <p class="page-bullet" data-var="02_cmd_b4">⭐ <b>/comidas:</b> Muestra tu planilla de comidas precargadas y te permite descargar la lista completa en formato PDF.</p>
+            <p class="page-bullet" data-var="02_cmd_b5">⭐ <b>/dia:</b> Presenta tus ingestas de un dia específico mediante un teclado interactivo y genera un reporte específico en PDF.</p>
+            <p class="page-bullet" data-var="02_cmd_b6">⭐ <b>/eliminar:</b> Te permite borrar registros de ingestas y actividades físicas de fechas pasadas mediante un menu interactivo.</p>
+            <p class="page-bullet" data-var="02_cmd_b7">⭐ <b>/actividad:</b> Registro manual de actividad física (sin IA), resumen mensual y descarga en PDF.</p>
+            <p class="page-bullet" data-var="02_cmd_b8">⭐ <b>/inicio:</b> Muestra la guía rápida de uso, el resumen principal de comandos y te da acceso al manual en PDF.</p>
+            <p class="page-bullet" data-var="02_cmd_b9">⭐ <b>/mes:</b> Genera tu reporte mensual detallado de calorías y macronutrientes, listo para descargar en PDF.</p>
+            <p class="page-bullet" data-var="02_cmd_b10">⭐ <b>/planes:</b> Te permite elegir tu plan de suscripción y acceder a las promociones de pago vigentes.</p>
+            <p class="page-bullet" data-var="02_cmd_b11">⭐ <b>/perfil:</b> Abre un menú interactivo para la actualización de tus datos biométricos y ajustes de cuenta.</p>
+            <p class="page-bullet" data-var="02_cmd_b12">⭐ <b>/menu:</b> Ingreso manual de comidas sin IA indicando descripción, peso y calorías.</p>
+            <p class="page-bullet" data-var="02_cmd_b17">⭐ <b>/h:</b> Asistente de soporte técnico con IA (consultas por texto o audio sobre el uso del bot).</p>
+            <p class="page-bullet" data-var="02_cmd_b13">⭐ <b>/presi:</b> Herramienta para registrar nuevas mediciones y consultar tu historial de presión arterial.</p>
+            <p class="page-bullet" data-var="02_cmd_b14">⭐ <b>/receta:</b> Abre el acceso a la Calculadora Web interactiva para registrar y guardar tus propias comidas elaboradas.</p>
+            <p class="page-bullet" data-var="02_cmd_b15">⭐ <b>/semana:</b> Muestra en pantalla tus estadísticas nutricionales semanales (calorías, fibras, proteínas, etc.).</p>
+            <p class="page-bullet" data-var="02_cmd_b16">⭐ <b>/x:</b> Cancela inmediatamente cualquier comando o proceso que esté en curso.</p>
         </div>
     </div>
 
     <!-- FAQ -->
     <div id="section-faq" class="section-content">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_faq_tit">PREGUNTAS FRECUENTES (FAQ)</span></h2>
-            <h4 class="page-subtitle" data-var="_02_faq_sub">Respuestas rápidas a las dudas más comunes sobre el uso de IA NutriBot.</h4>
+            <h2 class="page-title"><span data-var="02_faq_tit">PREGUNTAS FRECUENTES (FAQ)</span></h2>
+            <h4 class="page-subtitle" data-var="02_faq_sub">Respuestas rápidas a las dudas más comunes sobre el uso de IA NutriBot.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_faq_b1">⭐ <b>¿Necesito instalar alguna aplicación nueva?</b><br>No, IA NutriBot funciona 100% dentro de tu Telegram. No requieres descargar otras aplicaciones pesadas, ni crear cuentas con contraseñas o correos electrónicos.</p>
-            <p class="page-bullet" data-var="_02_faq_b2">⭐ <b>¿Cómo calculo una receta casera?</b><br>Desde el menú /receta podés ingresar todos los ingredientes de tu preparación, dividirla por porciones o gramos, y guardarla con un código único para registrarla rápidamente en el futuro.</p>
-            <p class="page-bullet" data-var="_02_faq_b3">⭐ <b>¿Qué pasa si me olvido de registrar una comida?</b><br>¡No te preocupes! IA NutriBot hace un relevamiento automático dos veces al día revisando tus últimas 48 horas, y te enviará un recordatorio amigable si nota que te falta cargar alguna ingesta principal.</p>
-            <p class="page-bullet" data-var="_02_faq_b4">⭐ <b>¿Están seguros mis datos personales?</b><br>Absolutamente. El uso del bot es totalmente anónimo. No te pedimos documento de identidad ni tarjetas de crédito para operar. Los únicos datos que importan son tus medidas biométricas para asegurar la precisión de tu plan.</p>
-            <p class="page-bullet" data-var="_02_faq_b5">⭐ <b>¿Puedo corregir una comida que aparece en la pantalla?</b><br>Sí, es 100% editable. El sistema te permite modificar tanto la descripción de lo que comiste como el peso o la cantidad de las porciones.</p>
-            <p class="page-bullet" data-var="_02_faq_b6">⭐ <b>¿El bot me puede generar un plan de dieta?</b><br>Absolutamente NO. Los profesionales de la salud son los únicos autorizados a realizar planes alimenticios. IA NutriBot es un asistente nutricional que extrae los datos de tus comidas, los guarda en forma ordenada y te brinda los informes para que tu medico los pueda evaluar.</p>
+            <p class="page-bullet" data-var="02_faq_b1">⭐ <b>¿Necesito instalar alguna aplicación nueva?</b><br>No, IA NutriBot funciona 100% dentro de tu Telegram. No requieres descargar otras aplicaciones pesadas, ni crear cuentas con contraseñas o correos electrónicos.</p>
+            <p class="page-bullet" data-var="02_faq_b2">⭐ <b>¿Cómo calculo una receta casera?</b><br>Desde el menú /receta podés ingresar todos los ingredientes de tu preparación, dividirla por porciones o gramos, y guardarla con un código único para registrarla rápidamente en el futuro.</p>
+            <p class="page-bullet" data-var="02_faq_b3">⭐ <b>¿Qué pasa si me olvido de registrar una comida?</b><br>¡No te preocupes! IA NutriBot hace un relevamiento automático dos veces al día revisando tus últimas 48 horas, y te enviará un recordatorio amigable si nota que te falta cargar alguna ingesta principal.</p>
+            <p class="page-bullet" data-var="02_faq_b4">⭐ <b>¿Están seguros mis datos personales?</b><br>Absolutamente. El uso del bot es totalmente anónimo. No te pedimos documento de identidad ni tarjetas de crédito para operar. Los únicos datos que importan son tus medidas biométricas para asegurar la precisión de tu plan.</p>
+            <p class="page-bullet" data-var="02_faq_b5">⭐ <b>¿Puedo corregir una comida que aparece en la pantalla?</b><br>Sí, es 100% editable. El sistema te permite modificar tanto la descripción de lo que comiste como el peso o la cantidad de las porciones.</p>
+            <p class="page-bullet" data-var="02_faq_b6">⭐ <b>¿El bot me puede generar un plan de dieta?</b><br>Absolutamente NO. Los profesionales de la salud son los únicos autorizados a realizar planes alimenticios. IA NutriBot es un asistente nutricional que extrae los datos de tus comidas, los guarda en forma ordenada y te brinda los informes para que tu medico los pueda evaluar.</p>
         </div>
     </div>
 
     <!-- TERMINOS -->
     <div id="section-terminos" class="section-content">
         <div class="content-box">
-            <h2 class="page-title"><span data-var="_02_leg_tit">TÉRMINOS Y CONDICIONES</span></h2>
-            <h4 class="page-subtitle" data-var="_02_leg_sub">Información importante sobre el uso de IA NutriBot y el manejo de tus datos.</h4>
+            <h2 class="page-title"><span data-var="02_leg_tit">TÉRMINOS Y CONDICIONES</span></h2>
+            <h4 class="page-subtitle" data-var="02_leg_sub">Información importante sobre el uso de IA NutriBot y el manejo de tus datos.</h4>
             <hr class="page-divider">
-            <p class="page-bullet" data-var="_02_leg_b1">⭐ <b>Naturaleza de la Herramienta:</b> IA NutriBot es exclusivamente una herramienta de cálculo automatizado orientada a sumar y restar calorías, así como a registrar ingestas y macronutrientes de forma práctica.</p>
-            <p class="page-bullet" data-var="_02_leg_b2">⭐ <b>Ausencia de Valor Médico:</b> Este asistente no posee un valor médico ni científico. Las recomendaciones y cálculos emitidos son generados de forma generalizada y probabilística. En ningún caso, el uso de este bot sustituye la consulta, diagnóstico o tratamiento de un profesional de la salud o nutricionista matriculado.</p>
-            <p class="page-bullet" data-var="_02_leg_b3">⭐ <b>Privacidad y Datos Personales:</b> El uso de IA NutriBot es totalmente anónimo. No se requiere, ni se almacena, información de identidad personal como número de documento, correo electrónico o datos financieros. Solo se conservan tus datos biométricos (edad, altura, peso, medidas corporales) con el único fin de realizar los cálculos nutricionales.</p>
-            <p class="page-bullet" data-var="_02_leg_b4">⭐ <b>Responsabilidad del Usuario:</b> Al presionar "Aceptar" al inicio del alta, el usuario comprende y acepta que la información cargada y las decisiones tomadas en base a los resúmenes del bot son bajo su propia responsabilidad. La herramienta se provee "tal cual es", para asistir en la organización diaria, sin garantías expresas sobre resultados físicos o de salud.</p>
+            <p class="page-bullet" data-var="02_leg_b1">⭐ <b>Naturaleza de la Herramienta:</b> IA NutriBot es exclusivamente una herramienta de cálculo automatizado orientada a sumar y restar calorías, así como a registrar ingestas y macronutrientes de forma práctica.</p>
+            <p class="page-bullet" data-var="02_leg_b2">⭐ <b>Ausencia de Valor Médico:</b> Este asistente no posee un valor médico ni científico. Las recomendaciones y cálculos emitidos son generados de forma generalizada y probabilística. En ningún caso, el uso de este bot sustituye la consulta, diagnóstico o tratamiento de un profesional de la salud o nutricionista matriculado.</p>
+            <p class="page-bullet" data-var="02_leg_b3">⭐ <b>Privacidad y Datos Personales:</b> El uso de IA NutriBot es totalmente anónimo. No se requiere, ni se almacena, información de identidad personal como número de documento, correo electrónico o datos financieros. Solo se conservan tus datos biométricos (edad, altura, peso, medidas corporales) con el único fin de realizar los cálculos nutricionales.</p>
+            <p class="page-bullet" data-var="02_leg_b4">⭐ <b>Responsabilidad del Usuario:</b> Al presionar "Aceptar" al inicio del alta, el usuario comprende y acepta que la información cargada y las decisiones tomadas en base a los resúmenes del bot son bajo su propia responsabilidad. La herramienta se provee "tal cual es", para asistir en la organización diaria, sin garantías expresas sobre resultados físicos o de salud.</p>
         </div>
     </div>
 
@@ -398,46 +407,46 @@ HTML_CALCULADORA_RECETAS = """
     {% if user_id %}
     <div id="section-calculadora" class="section-content">
         <div class="content-box calculator-section">
-            <h2 class="page-title" data-var="_02_titulo_calc">Calculadora Web</h2>
-            <p class="page-subtitle" data-var="_02_desc_calc">Herramienta avanzada para registrar y calcular recetas.</p>
+            <h2 class="page-title" data-var="02_titulo_calc">Calculadora Web</h2>
+            <p class="page-subtitle" data-var="02_desc_calc">Herramienta avanzada para registrar y calcular recetas.</p>
 
-            <div class="user-badge"><span data-var="_02_user_conectado">Usuario Conectado</span>: {{ user_id }}</div>
+            <div class="user-badge"><span data-var="02_user_conectado">Usuario Conectado</span>: {{ user_id }}</div>
             
             <div class="row">
                 <div class="col">
-                    <label for="codigo"><span data-var="_02_label_codigo">Código</span>:</label>
-                    <input type="text" id="codigo" data-placeholder="_02_ph_codigo" placeholder="Ej: PASCUALINAP" style="text-transform: uppercase;" oninput="this.value = this.value.toUpperCase()">
+                    <label for="codigo"><span data-var="02_label_codigo">Código</span>:</label>
+                    <input type="text" id="codigo" data-placeholder="02_ph_codigo" placeholder="Ej: PASCUALINAP" style="text-transform: uppercase;" oninput="this.value = this.value.toUpperCase()">
                 </div>
                 <div class="col" style="flex: 2;">
-                    <label for="descripcion"><span data-var="_02_label_descripcion">Descripción</span>:</label>
-                    <input type="text" id="descripcion" data-placeholder="_02_ph_descripcion" placeholder="Ej: Porción de pascualina de atún">
+                    <label for="descripcion"><span data-var="02_label_descripcion">Descripción</span>:</label>
+                    <input type="text" id="descripcion" data-placeholder="02_ph_descripcion" placeholder="Ej: Porción de pascualina de atún">
                 </div>
             </div>
 
-            <label for="recetaText"><span data-var="_02_label_ingredientes">Ingredientes y Cantidad</span>:</label>
-            <textarea id="recetaText" data-placeholder="_02_ph_ingredientes" placeholder="Ej:&#10;1 kg de harina&#10;6 huevos&#10;200 g de manteca"></textarea>
+            <label for="recetaText"><span data-var="02_label_ingredientes">Ingredientes y Cantidad</span>:</label>
+            <textarea id="recetaText" data-placeholder="02_ph_ingredientes" placeholder="Ej:&#10;1 kg de harina&#10;6 huevos&#10;200 g de manteca"></textarea>
 
             <div class="row">
                 <div class="col">
-                    <label for="tipoCalculo"><span data-var="_02_label_criterio">Criterio de División</span>:</label>
+                    <label for="tipoCalculo"><span data-var="02_label_criterio">Criterio de División</span>:</label>
                     <select id="tipoCalculo" onchange="toggleCriterio()">
-                        <option value="porciones" data-var="_02_opt_porciones">Porciones</option>
-                        <option value="gramos" data-var="_02_opt_gramos">Porción de 100 Gramos</option>
+                        <option value="porciones" data-var="02_opt_porciones">Porciones</option>
+                        <option value="gramos" data-var="02_opt_gramos">Porción de 100 Gramos</option>
                     </select>
                 </div>
                 <div class="col" id="colPorciones">
-                    <label for="porciones"><span data-var="_02_label_porciones">Porciones</span>:</label>
+                    <label for="porciones"><span data-var="02_label_porciones">Porciones</span>:</label>
                     <input type="number" id="porciones" value="1" min="1">
                 </div>
             </div>
 
-            <button class="calc-btn" onclick="calcularReceta()"><span data-var="_02_btn_calcular">✨ Calcular Fila con IA</span></button>
+            <button class="calc-btn" onclick="calcularReceta()"><span data-var="02_btn_calcular">✨ Calcular Fila con IA</span></button>
 
-            <button class="calc-btn" style="background: var(--text-muted); margin-top: 10px;" onclick="habilitarIngresoManual()"><span>✍️ Ingreso Manual de Totales (Sin IA)</span></button>
+            <button class="calc-btn" style="background: var(--text-muted); margin-top: 10px;" onclick="habilitarIngresoManual()"><span data-var="02_btn_manual">✍️ Ingreso Manual de Totales (Sin IA)</span></button>
 
             <div id="loading">
                 <div class="spinner"></div><br>
-                <span class="loading-text" data-var="_02_loading_ia">Calculando macronutrientes con IA...</span>
+                <span class="loading-text" data-var="02_loading_ia">Calculando macronutrientes con IA...</span>
             </div>
 
             <div id="resultado-section">
@@ -445,19 +454,19 @@ HTML_CALCULADORA_RECETAS = """
                     <table class="calc-tbl" id="tablaNutricional">
                         <thead>
                             <tr>
-                                <th data-var="_02_th_nombre" style="text-align:left;">Nombre</th>
-                                <th data-var="_02_th_peso">⚖️ Peso (g)</th>
-                                <th data-var="_02_th_calorias">🔥 Calorías</th>
-                                <th data-var="_02_th_proteinas">🥩 Proteínas</th>
-                                <th data-var="_02_th_grasas">🥑 Grasas</th>
-                                <th data-var="_02_th_carbohidratos">🍞 Carbos</th>
-                                <th data-var="_02_th_fibras">🌾 Fibras</th>
+                                <th data-var="02_th_nombre" style="text-align:left;">Nombre</th>
+                                <th data-var="02_th_peso">⚖️ Peso (g)</th>
+                                <th data-var="02_th_calorias">🔥 Calorías</th>
+                                <th data-var="02_th_proteinas">🥩 Proteínas</th>
+                                <th data-var="02_th_grasas">🥑 Grasas</th>
+                                <th data-var="02_th_carbohidratos">🍞 Carbos</th>
+                                <th data-var="02_th_fibras">🌾 Fibras</th>
                             </tr>
                         </thead>
                         <tbody></tbody>
                         <tfoot>
                             <tr class="total-row" id="filaTotales">
-                                <td style="text-align:left;"><span data-var="_02_th_totales">Totales</span></td>
+                                <td style="text-align:left;"><span data-var="02_th_totales">Totales</span></td>
                                 <td id="totPeso">0</td>
                                 <td id="totCal">0</td>
                                 <td id="totProt">0</td>
@@ -469,8 +478,8 @@ HTML_CALCULADORA_RECETAS = """
                     </table>
                 </div>
 
-                <button class="btn-save" onclick="guardarEnGoogleSheets()"><span data-var="_02_btn_guardar">💾 Guardar Directamente en Planilla</span></button>
-                <button class="btn-copy" onclick="copiarFilaExcel()"><span data-var="_02_btn_copiar">📋 Copiar Fila para Excel</span></button>
+                <button class="btn-save" onclick="guardarEnGoogleSheets()"><span data-var="02_btn_guardar">💾 Guardar Directamente en Planilla</span></button>
+                <button class="btn-copy" onclick="copiarFilaExcel()"><span data-var="02_btn_copiar">📋 Copiar Fila para Excel</span></button>
             </div>
         </div>
     </div>
@@ -480,12 +489,10 @@ HTML_CALCULADORA_RECETAS = """
 
 <footer>
     <div class="footer-links">
-        <a onclick="reproducirAudioguia()" class="footer-link" data-title="_02_title_audioguia" title="Audioguía">
+        <a onclick="reproducirAudioguia()" class="footer-link" data-title="02_title_audioguia" title="Audioguía">
             <img src="{{ url_for('static', filename='audioguia.png') }}" alt="Audioguía" class="footer-icon-img" onerror="this.outerHTML='<span style=\'font-size:24px;\'>🎧</span>'">
         </a>
-        <a id="linkManual" href="#" target="_blank" class="footer-link" data-title="_02_title_manual" title="Manual (PDF)">
-            <img src="{{ url_for('static', filename='manual.png') }}" alt="Manual" class="footer-icon-img" onerror="this.outerHTML='<span style=\'font-size:24px;\'>📖</span>'">
-        </a>
+
         <a href="https://instagram.com/ianutribot" target="_blank" class="footer-link" title="Instagram">
             <img src="{{ url_for('static', filename='instagram.png') }}" alt="Instagram" class="footer-icon-img" onerror="this.outerHTML='<span style=\'font-size:24px;\'>📷</span>'">
         </a>
@@ -505,7 +512,7 @@ HTML_CALCULADORA_RECETAS = """
             <img src="{{ url_for('static', filename='mail.png') }}" alt="Mail" class="footer-icon-img" onerror="this.outerHTML='<span style=\'font-size:24px;\'>✉️</span>'">
         </a>
     </div>
-    <div class="footer-info" data-var="_02_footer_rights">© 2026 IA NutriBot - Todos los derechos reservados.</div>
+    <div class="footer-info" data-var="02_footer_rights">© 2026 IA NutriBot - Todos los derechos reservados.</div>
 </footer>
 
 <script>
@@ -630,7 +637,7 @@ HTML_CALCULADORA_RECETAS = """
         await cargarBanderasIdiomas();
 
         const urlParams = new URLSearchParams(window.location.search);
-        const userId = urlParams.get('user_id');
+        const userId = currentUserId || urlParams.get('user_id');
 
         if (userId) {
             try {
@@ -669,24 +676,39 @@ HTML_CALCULADORA_RECETAS = """
         }
     });
     
-    async function reproducirAudioguia() {
+    function detenerAudioguia() {
         if ('speechSynthesis' in window) {
             window.speechSynthesis.cancel();
+        }
+        const btn = document.getElementById('btnDetenerAudio');
+        if (btn) btn.style.display = 'none';
+    }
+
+    window.addEventListener('beforeunload', detenerAudioguia);
+
+    async function reproducirAudioguia() {
+        if ('speechSynthesis' in window) {
+            detenerAudioguia();
             try {
                 const response = await fetch(`/api/audioguia?lang=${idiomaActual}`);
-                if (!response.ok) throw new Error(t('_02_err_audioguia', "No se pudo cargar la audioguía."));
+                if (!response.ok) throw new Error(t('02_err_audioguia', "No se pudo cargar la audioguía."));
                 const data = await response.json();
                 
                 const utterance = new SpeechSynthesisUtterance(data.guia);
                 utterance.lang = idiomaActual;
                 utterance.rate = 1.0;
+                const btn = document.getElementById('btnDetenerAudio');
+                utterance.onstart = () => { if (btn) btn.style.display = 'block'; };
+                utterance.onend = () => { if (btn) btn.style.display = 'none'; };
+                utterance.onerror = () => { if (btn) btn.style.display = 'none'; };
+                if (btn) btn.style.display = 'block';
                 window.speechSynthesis.speak(utterance);
             } catch (error) {
-                Swal.fire({ icon: 'error', title: 'Oops...', text: t('_02_err_audioguia', "Error al reproducir la audioguía:") + " " + error.message });
+                detenerAudioguia();
+                Swal.fire({ icon: 'error', title: 'Oops...', text: t('02_err_audioguia', "Error al reproducir la audioguía:") + " " + error.message });
             }
         } else {
-
-            Swal.fire({ icon: 'warning', title: t('_02_title_atencion', 'Atención'), text: t('_02_err_no_speech', "Tu navegador no soporta la función de lectura de voz.") });
+            Swal.fire({ icon: 'warning', title: t('02_title_atencion', 'Atención'), text: t('02_err_no_speech', "Tu navegador no soporta la función de lectura de voz.") });
         }
     }
 
@@ -714,7 +736,7 @@ HTML_CALCULADORA_RECETAS = """
     async function calcularReceta() {
         if (!currentUserId) {
         
-            Swal.fire({ icon: 'warning', title: t('_02_title_atencion', 'Atención'), text: t('_02_err_no_registrado', "Acción no permitida para usuarios no registrados.") });
+            Swal.fire({ icon: 'warning', title: t('02_title_atencion', 'Atención'), text: t('02_err_no_registrado', "Acción no permitida para usuarios no registrados.") });
             return;
         }
 
@@ -726,7 +748,7 @@ HTML_CALCULADORA_RECETAS = """
 
         if (!codigo || !descripcion || !receta) {
 
-            Swal.fire({ icon: 'info', title: t('_02_title_vacios', 'Campos Vacíos'), text: t('_02_err_campos_vacios', "Por favor completa el código, la descripción y los ingredientes.") });
+            Swal.fire({ icon: 'info', title: t('02_title_vacios', 'Campos Vacíos'), text: t('02_err_campos_vacios', "Por favor completa el código, la descripción y los ingredientes.") });
             return;
         }
 
@@ -750,7 +772,7 @@ HTML_CALCULADORA_RECETAS = """
 
             const responseText = await response.text();
             if (responseText.trim().startsWith('<')) {
-                Swal.fire({ icon: 'error', title: 'Error del Servidor', text: t('_02_err_servidor', "El servidor falló") + " (HTTP " + response.status + ")." });
+                Swal.fire({ icon: 'error', title: 'Error del Servidor', text: t('02_err_servidor', "El servidor falló") + " (HTTP " + response.status + ")." });
                 return;
             }
 
@@ -761,10 +783,10 @@ HTML_CALCULADORA_RECETAS = """
                 renderizarTablaEditable();
                 document.getElementById('resultado-section').style.display = 'block';
             } else {
-                Swal.fire({ icon: 'error', title: 'Error', text: t('_02_err_calcular', "Error al calcular:") + " " + (data.error || "") });
+                Swal.fire({ icon: 'error', title: 'Error', text: t('02_err_calcular', "Error al calcular:") + " " + (data.error || "") });
             }
         } catch (err) {
-            Swal.fire({ icon: 'error', title: 'Error de Red', text: t('_02_err_procesamiento', "Error de procesamiento:") + " " + err.message });
+            Swal.fire({ icon: 'error', title: 'Error de Red', text: t('02_err_procesamiento', "Error de procesamiento:") + " " + err.message });
         } finally {
             document.getElementById('loading').style.display = 'none';
         }
@@ -775,7 +797,7 @@ HTML_CALCULADORA_RECETAS = """
         const descripcion = document.getElementById('descripcion').value.trim();
         
         if (!codigo || !descripcion) {
-            Swal.fire({ icon: 'info', title: t('_02_title_vacios', 'Campos Vacíos'), text: "Por favor completa el código y la descripción antes de ingresar los valores." });
+            Swal.fire({ icon: 'info', title: t('02_title_vacios', 'Campos Vacíos'), text: t('02_err_campos_manual', "Por favor completa el código y la descripción antes de ingresar los valores.") });
             return;
         }
         
@@ -853,7 +875,7 @@ HTML_CALCULADORA_RECETAS = """
 async function guardarEnGoogleSheets() {
         // Cambiar currentUserId por tokenSeguro en la validación
         if (!tokenSeguro || itemsDesglosadosGlobal.length === 0) {
-            Swal.fire({ icon: 'warning', title: 'Atención', text: t('_02_err_sin_datos', "No hay datos calculados o tu sesión expiró.") });
+            Swal.fire({ icon: 'warning', title: t('02_title_atencion', 'Atención'), text: t('02_err_sin_datos', "No hay datos calculados o tu sesión expiró.") });
             return;
         }
 
@@ -874,6 +896,7 @@ async function guardarEnGoogleSheets() {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     token: tokenSeguro, // REEMPLAZAR user_id POR token
+                    lang: idiomaActual,
                     fila: filaTotalConsolidada
                 })
             });
@@ -886,12 +909,12 @@ async function guardarEnGoogleSheets() {
                     document.getElementById('codigo').value = res.codigo_guardado;
                 }
 
-                Swal.fire({ icon: 'success', title: t('_02_title_guardado', 'Guardado'), text: t('_02_msg_exito_guardar', "¡Éxito!") + " " + (res.message || "") });
+                Swal.fire({ icon: 'success', title: t('02_title_guardado', 'Guardado'), text: t('02_msg_exito_guardar', "¡Éxito!") + " " + (res.message || "") });
             } else {
-                Swal.fire({ icon: 'error', title: 'Error', text: t('_02_err_guardar', "Error al guardar:") + " " + (res.error || "") });
+                Swal.fire({ icon: 'error', title: 'Error', text: t('02_err_guardar', "Error al guardar:") + " " + (res.error || "") });
             }
         } catch (e) {
-            Swal.fire({ icon: 'error', title: 'Error de Red', text: t('_02_err_conexion_guardar', "Error de conexión al intentar guardar.") });
+            Swal.fire({ icon: 'error', title: 'Error de Red', text: t('02_err_conexion_guardar', "Error de conexión al intentar guardar.") });
         }
     }
 
@@ -911,9 +934,9 @@ async function guardarEnGoogleSheets() {
         const textoCopiable = celdas.join('\\t');
 
         navigator.clipboard.writeText(textoCopiable).then(() => {
-            Swal.fire({ icon: 'success', title: 'Copiado', text: t('_02_msg_copiado', "¡Fila total copiada! Podés pegarla en tu Excel con Ctrl + V.") });
+            Swal.fire({ icon: 'success', title: t('02_title_copiado', 'Copiado'), text: t('02_msg_copiado', "¡Fila total copiada! Podés pegarla en tu Excel con Ctrl + V.") });
         }).catch(err => {
-            Swal.fire({ icon: 'error', title: 'Error', text: t('_02_err_copiar', "Error al copiar al portapapeles.") });
+            Swal.fire({ icon: 'error', title: 'Error', text: t('02_err_copiar', "Error al copiar al portapapeles.") });
         });
     }
 </script>
@@ -930,7 +953,7 @@ HTML_TERMINOS_ALTA = """
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title data-var="_02_leg_tit">Términos y Condiciones - IA NutriBot</title>
+    <title data-var="02_leg_tit">Términos y Condiciones - IA NutriBot</title>
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
     <script src="https://cdn.jsdelivr.net/npm/sweetalert2@11"></script>
     <script src="https://telegram.org/js/telegram-web-app.js"></script>
@@ -1011,23 +1034,25 @@ HTML_TERMINOS_ALTA = """
 </head>
 <body>
 <div class="container">
-    <h2 data-var="_02_leg_tit">⚖️ Términos y Condiciones</h2>
+    <h2 data-var="02_leg_tit">⚖️ Términos y Condiciones</h2>
     <div class="terms-box">
-        <p data-var="_02_leg_b1">⭐ <b>Naturaleza de la Herramienta:</b> IA NutriBot es exclusivamente una herramienta de cálculo automatizado orientada a sumar y restar calorías, así como a registrar ingestas y macronutrientes de forma práctica.</p>
-        <p data-var="_02_leg_b2">⭐ <b>Ausencia de Valor Médico:</b> Este asistente no posee un valor médico ni científico. Las recomendaciones y cálculos emitidos son generados de forma generalizada y probabilística. En ningún caso, el uso de este bot sustituye la consulta, diagnóstico o tratamiento de un profesional de la salud o nutricionista matriculado.</p>
-        <p data-var="_02_leg_b3">⭐ <b>Privacidad y Datos Personales:</b> El uso de IA NutriBot es totalmente anónimo. No se requiere, ni se almacena, información de identidad personal como número de documento, correo electrónico o datos financieros. Solo se conservan tus datos biométricos y de ubicación (país, ciudad, zona horaria) con el único fin de realizar los cálculos nutricionales.</p>
-        <p data-var="_02_leg_b4">⭐ <b>Responsabilidad del Usuario:</b> Al presionar "Aceptar" al inicio del alta, el usuario comprende y acepta que la información cargada y las decisiones tomadas en base a los resúmenes del bot son bajo su propia responsabilidad.</p>
+        <p data-var="02_leg_b1">⭐ <b>Naturaleza de la Herramienta:</b> IA NutriBot es exclusivamente una herramienta de cálculo automatizado orientada a sumar y restar calorías, así como a registrar ingestas y macronutrientes de forma práctica.</p>
+        <p data-var="02_leg_b2">⭐ <b>Ausencia de Valor Médico:</b> Este asistente no posee un valor médico ni científico. Las recomendaciones y cálculos emitidos son generados de forma generalizada y probabilística. En ningún caso, el uso de este bot sustituye la consulta, diagnóstico o tratamiento de un profesional de la salud o nutricionista matriculado.</p>
+        <p data-var="02_leg_b3">⭐ <b>Privacidad y Datos Personales:</b> El uso de IA NutriBot es totalmente anónimo. No se requiere, ni se almacena, información de identidad personal como número de documento, correo electrónico o datos financieros. Solo se conservan tus datos biométricos y de ubicación (país, ciudad, zona horaria) con el único fin de realizar los cálculos nutricionales.</p>
+        <p data-var="02_leg_b4">⭐ <b>Responsabilidad del Usuario:</b> Al presionar "Aceptar" al inicio del alta, el usuario comprende y acepta que la información cargada y las decisiones tomadas en base a los resúmenes del bot son bajo su propia responsabilidad.</p>
     </div>
 
-    <button class="btn-accept" id="btnAccept" onclick="aceptarTerminos()" data-var="_02_leg_btn_aceptar">✅ He leído y acepto los términos</button>
+    <button class="btn-accept" id="btnAccept" onclick="aceptarTerminos()" data-var="02_leg_btn_aceptar">✅ He leído y acepto los términos</button>
     <div id="loading">
-        <div class="spinner"></div><span data-var="_02_leg_loading" style="color:#64748b; font-weight:500;">Registrando datos y conectando...</span>
+        <div class="spinner"></div><span data-var="02_leg_loading" style="color:#64748b; font-weight:500;">Registrando datos y conectando...</span>
     </div>
 </div>
 
 <script>
     let tg = window.Telegram.WebApp;
     tg.expand();
+    let traduccionesGlobal = {};
+    function t(clave, fallback) { return (traduccionesGlobal && traduccionesGlobal[clave] !== undefined) ? traduccionesGlobal[clave] : fallback; }
 
     async function inicializarTraduccionWebApp() {
         const urlParams = new URLSearchParams(window.location.search);
@@ -1050,6 +1075,7 @@ HTML_TERMINOS_ALTA = """
             const response = await fetch(`/api/traducciones?lang=${lang}`);
             if (response.ok) {
                 const traducciones = await response.json();
+                traduccionesGlobal = traducciones;
                 document.querySelectorAll('[data-var]').forEach(el => {
                     const clave = el.getAttribute('data-var');
                     if (traducciones[clave] !== undefined) {
@@ -1094,7 +1120,7 @@ HTML_TERMINOS_ALTA = """
             tg.sendData(payload);
             tg.close();
         } else {
-            Swal.fire({icon: 'success', title: '¡Listo!', text: 'Términos aceptados con éxito. Volvé a Telegram para continuar.'});
+            Swal.fire({icon: 'success', title: t('02_title_listo', '¡Listo!'), text: t('02_msg_terminos_ok', 'Términos aceptados con éxito. Volvé a Telegram para continuar.')});
         }
     }
 </script>
@@ -1167,19 +1193,24 @@ def validar_token_y_obtener_usuario(token):
     """Busca el token en la BD y verifica que no esté vencido. Devuelve el user_id o None."""
     if not token:
         return None
+    conn, cur = None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
         cur.execute('SELECT "User ID", "expiracion_token" FROM "Usuarios" WHERE "token_calculadora" = %s', (token,))
         row = cur.fetchone()
-        cur.close()
-        conn.close()
-        
         if row and row[1]:
             expiracion = float(row[1])
-            if expiracion > time.time():  # Si el tiempo actual es menor a la expiración, es válido
+            if expiracion > time.time():
                 return str(row[0]).strip()
     except Exception as e:
         logger.error(f"Error validando token: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
     return None
 
 @app.route('/', methods=['GET'])
@@ -1191,16 +1222,12 @@ def vista_calculadora():
     # Renderizamos la plantilla (si user_id es None, Jinja ocultará la calculadora sola)
     return render_template_string(HTML_CALCULADORA_RECETAS, user_id=user_id, token_seguro=token)
     
-@app.route('/manual.pdf', methods=['GET'])
-def servir_manual_pdf():
-    try:
-        return send_from_directory(directory=os.path.join(os.getcwd(), 'static'), path='manual.pdf', as_attachment=True)
-    except Exception as e:
-        return jsonify({"error": "No se encontró el archivo manual.pdf en la carpeta static."}), 404
+
 
 
 @app.route('/api/config-idiomas', methods=['GET'])
 def api_config_idiomas():
+    conn, cur = None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("multi", tipo_tabla="comidas_precargadas")
         cur.execute("""
@@ -1212,7 +1239,6 @@ def api_config_idiomas():
         cur.execute('SELECT * FROM "multi"')
         filas = cur.fetchall()
         colnames = [desc[0].strip().lower() for desc in cur.description]
-        cur.close(); conn.close()
 
         dict_filas = {str(dict(zip(colnames, fila)).get('variables', '')).strip().lower(): dict(zip(colnames, fila)) for fila in filas}
         row_lenguajes = dict_filas.get('lenguajes', {})
@@ -1228,17 +1254,35 @@ def api_config_idiomas():
         return jsonify({"idiomas": idiomas_info}), 200
     except Exception as e:
         return jsonify({"error": str(e)}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
 
 
 @app.route('/api/audioguia', methods=['GET'])
 def api_audioguia():
     lang = request.args.get('lang', 'es')
+    fallback_guia = (
+        "¡Hola! Bienvenido a la audioguía de IA NutriBot, tu asistente nutricional inteligente. "
+        "¿Estás cansado de descargar aplicaciones complicadas en tu celular que acceden a tus datos personales, crear contraseñas o ingresar tu tarjeta de crédito? "
+        "Con IA NutriBot, todo eso se terminó. Nuestro bot no te solicita datos personales, sin contratos, sin registros tediosos y funciona directamente desde tu aplicación de Telegram. "
+        "Llevar el control de tu alimentación ahora es increíblemente fácil y rápido. Olvídate de buscar ingredientes a mano en listas interminables. "
+        "Simplemente envíanos una foto de tu plato, un mensaje de voz contándonos qué comiste o un texto por chat. ¡Así de simple! "
+        "Nuestra IA analiza todo al instante y calcula con precisión las calorías y todos los componentes de cada comida. "
+        "IA NutriBot guarda todo tu historial de forma segura, te avisa si olvidaste registrar alguna ingesta principal, y te envía informes automáticos semanales y mensuales con tu progreso detallado. "
+        "Empezar te tomará solo unos minutos. ¡Inicia el bot, configura tu perfil biométrico y toma el control de tu salud hoy mismo!"
+    )
     try:
-        traducciones = obtener_traducciones_db(lang)
-        texto_guia = traducciones.get("guia", "Bienvenido a la audioguía del asistente nutricional.")
+        traducciones = obtener_traducciones_db(lang) or {}
+        texto_guia = traducciones.get("02_guia", fallback_guia)
         return jsonify({"guia": texto_guia}), 200
     except Exception as e:
-        return jsonify({"error": str(e)}), 500
+        logger.error(f"Error obteniendo audioguía de DB, usando respaldo: {e}")
+        return jsonify({"guia": fallback_guia}), 200
 
 
 @app.route('/api/traducciones', methods=['GET'])
@@ -1267,11 +1311,12 @@ def api_calcular_receta():
     try:
         data = request.json
         token = data.get("token")
+        lang = data.get("lang", "es")
+        traducciones = obtener_traducciones_db(lang) or {}
         
-        # Validación estricta mediante token
         user_id = validar_token_y_obtener_usuario(token)
         if not user_id:
-            return jsonify({"error": "Sesión expirada o inválida. Generá un nuevo link desde Telegram."}), 403
+            return jsonify({"error": traducciones.get("02_api_err_sesion_expirada", "Sesión expirada o inválida. Generá un nuevo link desde Telegram.")}), 403
             
         permitido, msg_limite = verificar_limite_diario_ia(user_id, tipo="texto")
         if not permitido:
@@ -1279,16 +1324,18 @@ def api_calcular_receta():
 
         codigo = data.get("codigo")
         descripcion = data.get("descripcion")
-        receta = data.get("receta")
+        receta = (data.get("receta") or "").strip()
+        lineas_ing = [l for l in receta.splitlines() if l.strip()]
+        if len(lineas_ing) > 15 or len(receta) > 1200:
+            return jsonify({"error": traducciones.get("02_api_err_max_ingredientes", "Máximo 15 ingredientes por receta. Agrupá o resumí los condimentos.")}), 400
         tipo_calculo = data.get("tipoCalculo")
         porciones = int(data.get("porciones", 1))
         lang = data.get("lang", "es")
         
         traducciones = obtener_traducciones_db(lang) or {}
 
-        api_key_groq = os.getenv("GROQ_API_KEY")
-        if not api_key_groq:
-            logger.error("❌ GROQ_API_KEY no configurada en el servidor para la calculadora web.")
+        if not API_KEY_GROQ and not API_KEY_ROUTER:
+            logger.error("❌ Ni GROQ_API_KEY ni OPEN_ROUTER_API_KEY están configuradas en el servidor.")
             err_msg = traducciones.get("02_api_err_ia_fallo", "No se pudo conectar con los servidores de Inteligencia Artificial.")
             return jsonify({"error": err_msg}), 500
 
@@ -1309,48 +1356,62 @@ def api_calcular_receta():
 
         instruccion = "Eres un nutricionista clínico experto en análisis de recetas y desglose de macronutrientes. Respondes siempre en formato JSON estricto."
 
-        url = "https://api.groq.com/openai/v1/chat/completions"
-        headers = {
-            "Content-Type": "application/json",
-            "Authorization": f"Bearer {api_key_groq}"
-        }
-
-        # Los mismos 3 modelos probados en ayuda.py
-        modelos_groq = [
-            "openai/gpt-oss-120b",
-            "qwen/qwen3.8-27b",
-            "openai/gpt-oss-20b"
+        secuencia_web = [
+            ("Groq", "https://api.groq.com/openai/v1/chat/completions", API_KEY_GROQ, GROQ_MODELO_1),
+            ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", API_KEY_ROUTER, ROUTER_TEXTO),
+            ("Groq", "https://api.groq.com/openai/v1/chat/completions", API_KEY_GROQ, GROQ_MODELO_2),
+            ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", API_KEY_ROUTER, ROUTER_RESPALDO),
         ]
 
         resultado_json = None
 
-        for modelo in modelos_groq:
-            payload = {
-                "model": modelo,
-                "messages": [
+        for proveedor, url, api_key, modelo in secuencia_web:
+            if not api_key or not modelo:
+                continue
+            headers = {
+                "Content-Type": "application/json",
+                "Authorization": f"Bearer {api_key}"
+            }
+
+            # Si es Gemma en OpenRouter, unificamos system y user para evitar rechazo HTTP 400
+            if proveedor == "OpenRouter" and "gemma" in modelo.lower():
+                mensajes_payload = [{"role": "user", "content": f"{instruccion}\n\n{prompt_ia}"}]
+            else:
+                mensajes_payload = [
                     {"role": "system", "content": instruccion},
                     {"role": "user", "content": prompt_ia}
-                ],
-                "temperature": 0.1,
-                "response_format": {"type": "json_object"}
+                ]
+
+            payload = {
+                "model": modelo,
+                "messages": mensajes_payload,
+                "temperature": 0.1
             }
+            # Solo enviamos response_format estricto a Groq; en OpenRouter extraemos con regex
+            if proveedor == "Groq":
+                payload["response_format"] = {"type": "json_object"}
+
             try:
-                response = requests.post(url, headers=headers, json=payload, timeout=15)
+                response = requests.post(url, headers=headers, json=payload, timeout=20)
                 if response.status_code == 200:
                     res_data = response.json()
                     texto_limpio = res_data["choices"][0]["message"]["content"].strip()
+                    texto_limpio = re.sub(r"<think>.*?</think>", "", texto_limpio, flags=re.DOTALL).strip()
                     texto_limpio = texto_limpio.replace("```json", "").replace("```", "").strip()
+                    match_json = re.search(r"\{.*\}", texto_limpio, flags=re.DOTALL)
+                    if match_json:
+                        texto_limpio = match_json.group(0).strip()
                     resultado_json = json.loads(texto_limpio)
                     break
                 else:
-                    logger.warning(f"⚠️ Falla Groq Web ({modelo}): {response.text}")
-                    notificar_fallo_modelo_admin("Groq", modelo, "Calculadora Web", f"HTTP {response.status_code}: {response.text}")
-            except Exception as e_groq:
-                logger.warning(f"⚠️ Excepción en Groq Web ({modelo}): {e_groq}")
-                notificar_fallo_modelo_admin("Groq", modelo, "Calculadora Web", str(e_groq))
+                    logger.warning(f"⚠️ Falla {proveedor} Web ({modelo}): {response.text}")
+                    notificar_fallo_modelo_admin(proveedor, modelo, "Calculadora Web", f"HTTP {response.status_code}: {response.text}")
+            except Exception as e_req:
+                logger.warning(f"⚠️ Excepción en {proveedor} Web ({modelo}): {e_req}")
+                notificar_fallo_modelo_admin(proveedor, modelo, "Calculadora Web", str(e_req))
             
         if not resultado_json:
-            logger.error("❌ Fallaron todos los modelos de Groq en la calculadora web.")
+            logger.error("❌ Fallaron todos los modelos (GROQ -> OPENROUTER -> GROQ -> OPENROUTER) en la calculadora web.")
             err_msg = traducciones.get("02_api_err_ia_fallo", "No se pudo conectar con los servidores de Inteligencia Artificial.")
             return jsonify({"error": err_msg}), 500
 
@@ -1373,6 +1434,8 @@ def api_calcular_receta():
     except Exception as e:
         logger.error(f"Error crítico en api_calcular_receta: {e}", exc_info=True)
         return jsonify({"error": str(e)}), 500
+
+
         
 @app.route('/api/guardar-comida', methods=['POST'])
 def api_guardar_comida():
@@ -1384,7 +1447,8 @@ def api_guardar_comida():
         # Validación estricta mediante token
         user_id = validar_token_y_obtener_usuario(token)
         if not user_id or not fila:
-            return jsonify({"error": "Sesión expirada o faltan datos de la receta."}), 403
+            trad_err = obtener_traducciones_db(data.get("lang", "es")) or {}
+            return jsonify({"error": trad_err.get("02_api_err_sesion_datos", "Sesión expirada o faltan datos de la receta.")}), 403
 
         lang = obtener_idioma_usuario(user_id) if user_id else 'es'
         traducciones = obtener_traducciones_db(lang) or {}

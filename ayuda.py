@@ -15,17 +15,17 @@ from bot8a import (
     obtener_datos_usuario,
     obtener_ahora_arg,
     _CONTADOR_DIARIO_IA,
-    MODELO_TEXTO, 
-    MODELO_RESPALDO, 
-    MODELO_EMERGENCIA, 
-    registrar_curioso_preventa_db,
+    API_KEY_GROQ,
+    API_KEY_ROUTER,
+    GROQ_MODELO_1,
+    GROQ_MODELO_2,
+    GROQ_MODELO_WHISPER,
+    ROUTER_AYUDA,
+    ROUTER_RESPALDO,
+    requiere_registro,
     notificar_fallo_modelo_admin
 )
 logger = logging.getLogger(__name__)
-
-# Cargamos ambas API Keys (Groq como principal ultrarrápido y Gemini como respaldo infalible)
-API_KEY_GROQ = os.getenv("GROQ_API_KEY")
-API_KEY_GEMINI = os.getenv("GEMINI_API_KEY_AYUDA") or os.getenv("GEMINI_API_KEY")
 
 
 def leer_manual_md(es_profesional: bool = False):
@@ -83,8 +83,7 @@ def transcribir_audio_groq(audio_bytes: bytes) -> str:
         "file": ("consulta.ogg", bytes(audio_bytes), "audio/ogg")
     }
     data = {
-        "model": "whisper-large-v3-turbo",
-        "language": "es",
+        "model": GROQ_MODELO_WHISPER,
         "response_format": "json"
     }
     response = requests.post(url, headers=headers, files=files, data=data, timeout=15)
@@ -146,14 +145,17 @@ def obtener_contexto_para_ia(user_id):
             contexto["vencimiento_suscripcion"] = str(fila[4] or "Gratuito").strip()
             
             plan_db = str(fila[5]).strip().lower() if fila[5] else "basico"
-            contexto["plan_activo"] = plan_db
-            if "premium" in plan_db:
+            if any(k in plan_db for k in ["premium", "6_mes", "6 mes", "anual", "12"]):
+                contexto["plan_activo"] = "premium"
                 contexto["limite_fotos"], contexto["limite_textos"] = 40, 80
-            elif "intermedio" in plan_db:
+            elif any(k in plan_db for k in ["intermedio", "3_mes", "3 mes", "trimestral"]):
+                contexto["plan_activo"] = "intermedio"
                 contexto["limite_fotos"], contexto["limite_textos"] = 20, 40
             elif "free" in plan_db:
+                contexto["plan_activo"] = "free"
                 contexto["limite_fotos"], contexto["limite_textos"] = 0, 0
             else:
+                contexto["plan_activo"] = "basico"
                 contexto["limite_fotos"], contexto["limite_textos"] = 10, 20
         cur.close()
         conn.close()
@@ -207,9 +209,7 @@ def obtener_contexto_para_ia(user_id):
 
 def solicitar_ai_rest(consulta, lang='es', contexto_usuario="", user_id=None):
     """
-    Intenta responder primero con Groq incorporando el contexto técnico del usuario.
-    Si el usuario figura en la tabla Profesionales, habilita también profesional.md.
-    Si falla Groq, pasa automáticamente a Gemini REST.
+    Responde siguiendo estrictamente el orden GROQ -> OPENROUTER -> GROQ -> OPENROUTER.
     """
     es_prof = False
     especialidad_prof = ""
@@ -241,8 +241,6 @@ def solicitar_ai_rest(consulta, lang='es', contexto_usuario="", user_id=None):
 
     manual_texto = leer_manual_md(es_profesional=es_prof)
 
-    bloque_rol = ""
-
     if es_prof:
         bloque_tono_y_rol = (
             f"**ROL DEL USUARIO:** Estás hablando con un PROFESIONAL DE LA SALUD registrado (Especialidad: {especialidad_prof}).\n"
@@ -263,52 +261,54 @@ def solicitar_ai_rest(consulta, lang='es', contexto_usuario="", user_id=None):
         f"{bloque_tono_y_rol}"
         "**DATOS Y ESTADO TÉCNICO ACTUAL DEL USUARIO:**\n"
         f"{contexto_usuario}\n\n"
-        "**REGLA DE PERSONALIDAD Y PROACTIVIDAD:** Saludá siempre al usuario por su nombre. "
-        "Si detectás que su problema o bloqueo está directamente relacionado con sus datos actuales (ej: límite diario de fotos alcanzado, "
-        "falta de carga de peso mensual, cuenta suspendida en Estado 3, o exceso calórico diario), explicaselo proactivamente diciendo "
-        "'Estuve revisando tu ficha y noté que...' (o adaptado al tono profesional si corresponde). No menciones estos datos internos si no tienen relación directa con su consulta.\n\n"
-        "Tu única tarea es responder la consulta basándote en el manual y este contexto técnico. "
-        "Sé claro, conciso y terminá tu respuesta directamente con la información técnica sin despedidas genéricas.\n\n"
-        f"MANUAL OFICIAL:\n{manual_texto}"
+        "**REGLAS ESTRICTAS DE PRECISIÓN (OBLIGATORIAS):**\n"
+
+        "1. CERO INVENCIÓN: Respondé EXCLUSIVAMENTE con comandos, menús, límites, precios y pasos que figuren de forma explícita en la BASE DE CONOCIMIENTO. Si un precio o plan no figura en el manual, NO lo inventes ni lo estimes: indicá que los precios y planes vigentes se consultan en `/planes`. Si una función no está en el manual, decí que no existe o no está disponible. Nunca mezcles pasos de un comando con los de otro.\n"
+
+        "2. OPCIONES COMPLETAS: Cuando el usuario pregunte cómo registrar o hacer algo que tiene vía con IA y vía manual (ej: comidas, actividades, presión, recetas), SIEMPRE explicá brevemente AMBAS opciones bien diferenciadas (Opción con IA vs. Opción Manual sin IA).\n"
+        "3. FOCO Y CONCISIÓN: Respondé específicamente lo que preguntó el usuario, con pasos claros y cortos. No agregues información de otros módulos que no pidió.\n"
+        "4. PERSONALIZACIÓN Y PROACTIVIDAD: Saludá al usuario por su nombre. Si su problema o bloqueo se explica directamente por sus datos actuales (ej: límite diario alcanzado, falta de peso mensual, Estado 3 o tope de 6000 kcal), indicalo diciendo 'Estuve revisando tu ficha y noté que...'. No menciones datos internos si no tienen relación directa con la consulta.\n"
+        "5. CIERRE DIRECTO: Terminá con la información técnica, sin despedidas genéricas.\n\n"
+        f"BASE DE CONOCIMIENTO OFICIAL:\n{manual_texto}"
     )
 
-    if API_KEY_GROQ:
-        url = "https://api.groq.com/openai/v1/chat/completions"
+    secuencia_ayuda = [
+        ("Groq", "https://api.groq.com/openai/v1/chat/completions", API_KEY_GROQ, GROQ_MODELO_1),
+        ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", API_KEY_ROUTER, ROUTER_AYUDA),
+        ("Groq", "https://api.groq.com/openai/v1/chat/completions", API_KEY_GROQ, GROQ_MODELO_2),
+        ("OpenRouter", "https://openrouter.ai/api/v1/chat/completions", API_KEY_ROUTER, ROUTER_RESPALDO),
+    ]
+
+    for proveedor, url, api_key, modelo in secuencia_ayuda:
+        if not api_key or not modelo:
+            continue
         headers = {
             "Content-Type": "application/json",
-            "Authorization": f"Bearer {API_KEY_GROQ}"
+            "Authorization": f"Bearer {api_key}"
         }
-        modelos_groq = [
-            "openai/gpt-oss-120b",
-            "qwen/qwen3.8-27b",
-            "openai/gpt-oss-20b"
-        ]
-        
-        for modelo in modelos_groq:
-            payload = {
-                "model": modelo,
-                "messages": [
-                    {"role": "system", "content": system_instruction},
-                    {"role": "user", "content": consulta}
-                ],
-                "temperature": 0.2
-            }
-            try:
-                response = requests.post(url, headers=headers, json=payload, timeout=10)
-                if response.status_code == 200:
-                    data = response.json()
-                    return data['choices'][0]['message']['content']
-                else:
-                    logger.warning(f"Fallo en API Groq Ayuda con modelo {modelo}: {response.text}")
-                    notificar_fallo_modelo_admin("Groq", modelo, "Ayuda (/h)", f"HTTP {response.status_code}: {response.text}")
-            except Exception as e:
-                logger.warning(f"Error de conexión con Groq ({modelo}): {e}")
-                notificar_fallo_modelo_admin("Groq", modelo, "Ayuda (/h)", str(e))
-            
-    if API_KEY_GEMINI:
-        return solicitar_ai_rest_Gemini(consulta, system_instruction)
+        payload = {
+            "model": modelo,
+            "messages": [
+                {"role": "system", "content": system_instruction},
+                {"role": "user", "content": consulta}
+            ],
+            "temperature": 0.1
+        }
+        try:
+            response = requests.post(url, headers=headers, json=payload, timeout=15)
+            if response.status_code == 200:
+                data = response.json()
+                texto_resp = data['choices'][0]['message']['content'].strip()
+                return re.sub(r'<think>.*?</think>', '', texto_resp, flags=re.DOTALL).strip()
+            else:
+                logger.warning(f"Fallo en API {proveedor} Ayuda con modelo {modelo}: {response.text}")
+                notificar_fallo_modelo_admin(proveedor, modelo, "Ayuda (/h)", f"HTTP {response.status_code}: {response.text}")
+        except Exception as e:
+            logger.warning(f"Error de conexión con {proveedor} ({modelo}): {e}")
+            notificar_fallo_modelo_admin(proveedor, modelo, "Ayuda (/h)", str(e))
 
-    raise Exception("No se pudo responder ni con Groq ni con Gemini (verificar API Keys).")
+    raise Exception("No se pudo responder con ningún servidor en la cadena GROQ -> OPENROUTER -> GROQ -> OPENROUTER.")
+
 
 # ==========================================
 # ACTUALIZACIÓN DE PROCESAR AUDIO/MENSAJE AYUDA
@@ -336,7 +336,8 @@ async def procesar_audio_ayuda(update: Update, context: ContextTypes.DEFAULT_TYP
     msg_espera = await update.message.reply_text(msg_espera_txt, parse_mode="Markdown")
 
     try:
-        if update.message.voice:
+        es_nota_voz = bool(update.message and update.message.voice)
+        if es_nota_voz:
             file = await context.bot.get_file(update.message.voice.file_id)
             audio_bytes = await file.download_as_bytearray()
             consulta_texto = await asyncio.to_thread(transcribir_audio_groq, audio_bytes)
@@ -356,7 +357,7 @@ async def procesar_audio_ayuda(update: Update, context: ContextTypes.DEFAULT_TYP
         respuesta_ia = await asyncio.to_thread(solicitar_ai_rest, consulta_texto, lang, contexto_usuario, user_id)
         
         etiqueta_consulta = traducciones.get("09_ayuda_etiqueta_consulta", "Tu consulta")
-        txt_cierre = traducciones.get("09_ayuda_cierre_h", "\n\n💡 *Para realizar otra consulta, volvé a enviar el comando /h o /soporte.*")
+        txt_cierre = traducciones.get("09_ayuda_cierre_h", "\n\n💡 *Para realizar otra consulta, volvé a enviar el comando /h o /soporte.*").replace("\\n", "\n")
         
         respuesta_limpia = f"🗣️ *{etiqueta_consulta}:* _{consulta_texto}_\n\n" + respuesta_ia.replace("**", "*") + txt_cierre
 
@@ -365,70 +366,67 @@ async def procesar_audio_ayuda(update: Update, context: ContextTypes.DEFAULT_TYP
         except Exception:
             await msg_espera.edit_text(respuesta_limpia.replace("*", "").replace("_", ""))
 
-        try:
-            audio_buffer = await asyncio.to_thread(generar_audio_memoria, respuesta_ia, lang)
-            await context.bot.send_voice(chat_id=user_id, voice=audio_buffer)
-        except Exception as e_audio:
-            logger.error(f"Error generando o enviando el audio de la IA: {e_audio}")
+        if es_nota_voz:
+            try:
+                audio_buffer = await asyncio.to_thread(generar_audio_memoria, respuesta_ia, lang)
+                await context.bot.send_voice(chat_id=user_id, voice=audio_buffer)
+            except Exception as e_audio:
+                logger.error(f"Error generando o enviando el audio de la IA: {e_audio}")
 
     except Exception as e:
         logger.error(f"Error procesando consulta en /ayuda: {e}")
         msg_error_procesar = traducciones.get("09_ayuda_error_procesar_audio", "❌ Ocurrió un error al procesar tu consulta de ayuda.")
         await msg_espera.edit_text(msg_error_procesar)
         
+@requiere_registro
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Muestra la guía estática y el botón de descarga del manual en PDF, unificando /start y /ayuda."""
     user = update.effective_user
     user_id = user.id
-    
-    # Capturamos al curioso apenas pisa el bot
-    nombre_tg = user.first_name or ""
-    username_tg = f"@{user.username}" if user.username else ""
-    await asyncio.to_thread(registrar_curioso_preventa_db, user_id, nombre_tg, username_tg, "cmd_start")
-    
+
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
 
-    # Usamos directamente la variable de ayuda que ya está unificada
-    texto_ayuda = traducciones.get('09_ayuda_mensaje_guia', 
+    texto_ayuda = traducciones.get('09_ayuda_mensaje_guia',
         "👋 *¡Guía rápida de comandos e ingresos disponibles!*\n\n"
         "📌 *Comandos Principales:*\n"
-        "• `/actividad`: Promedio del mes. Informe en PDF.\n"
-        "• `/alta`: Apertura de cuenta ingresando los datos.\n"
+        "• `/actividad`: Registro manual sin IA, resumen mensual y PDF.\n"
+        "• `/alta`: Apertura de cuenta ingresando tus datos.\n"
         "• `/ayuda`: Resumen de comandos y manual en PDF.\n"
-        "• `/barra`: Ingresa por código de barras un comestible.\n"
-        "• `/borracomida`: Borra una comida de la Planilla.\n"
-        "• `/comidas`: Planilla de comidas pre-cargadas y PDF.\n"
-        "• `/dia`: Ingestas seleccionando por teclado y PDF.\n"
-        "• `/eliminar`: Borra ingestas y actividades.\n"
+        "• `/barra`: Ingresa un comestible por código de barras numérico (sin IA).\n"
+        "• `/borracomida`: Borra una comida de tu planilla precargada.\n"
+        "• `/comidas`: Planilla de comidas precargadas y PDF.\n"
+        "• `/dia`: Consulta de ingestas por día y PDF.\n"
+        "• `/eliminar`: Borra ingestas y actividades registradas.\n"
+        "• `/menu`: Ingreso manual de comidas sin IA.\n"
         "• `/mes`: Reporte mensual de calorías y PDF.\n"
+        "• `/perfil`: Actualización de peso mensual, biometría, ritmo e idioma.\n"
         "• `/planes`: Elegir el plan o promoción de pago vigente.\n"
-        "• `/perfil`: Actualización de datos biométricos.\n"
-        "• `/presi`: Registro y consulta de presión arterial.\n"
-        "• `/receta`: Calculadora Web para registrar comidas.\n"
-        "• `/semana`: Estadística semanal (calorías, fibras, etc.).\n\n"
-        "• `/h`: Consultar el manual a la IA.\n"
-        "• `/x`: Cancelar último comando.\n\n"
-        "📌 *Métodos de Registro y consultas directas:*\n"
-        "• *Ingestas con IA:* 📝 Texto, 🎤 Audio, 📸 Foto.\n"
-        "• *Ingestas con IA:* 📸 Foto de un código de barras.\n"
-        "• *Ingestas sin IA:* 📝 Planilla precargada .\n"
-        "• *Presión arterial:* 📸 Foto del tensiómetro digital.\n"
-        "• *Actividad física:* 📝 Texto o 🎤 Audio.\n"
+        "• `/presi`: Registro y consulta de presión arterial (manual y PDF).\n"
+        "• `/receta`: Calculadora Web para armar y guardar recetas.\n"
+        "• `/semana`: Estadística semanal (calorías, macros, actividad).\n"
+        "• `/h`: Consultar el manual a la IA (texto o audio).\n"
+        "• `/x`: Cancelar comando en curso.\n\n"
+        "📌 *Métodos de Registro y Consultas Directas:*\n"
+        "• *Ingestas con IA:* 📝 Texto, 🎤 Audio, 📸 Foto (plato o código de barras).\n"
+        "• *Ingestas sin IA:* 📝 `*CODIGO` (planilla precargada), `/menu` o `/barra`.\n"
+        "• *Presión arterial:* 📸 Foto del tensiómetro digital o `/presi`.\n"
+        "• *Actividad física:* 📝 Texto, 🎤 Audio (con IA) o `/actividad` (manual).\n"
+        "• *Consultas por audio:* 🎤 Pedí tu resumen diario, semanal o mensual.\n\n"
         "🤖 *Asistente Virtual Inteligente:*\n"
-        "Si tenés una duda técnica sobre cómo usar el bot, preguntame directamente escribiendo el comando `/h` seguido de tu consulta.\n"
+        "Si tenés una duda sobre cómo usar el bot, escribí `/h` seguido de tu pregunta, o enviá `/h` solo para consultarme por audio.\n"
         "👉 *Ejemplo:* `/h ¿cómo borro un desayuno?`\n\n"
         "📄 También podés descargar el manual completo en PDF acá abajo:"
     ).replace('\\n', '\n')
-    
+
     import re
     texto_final = re.sub(r'\n{2,}', '\n\n', texto_ayuda)
-    
+
     btn_manual_txt = traducciones.get('09_btn_descargar_manual', "📄 Descargar Manual Completo en PDF")
     keyboard = InlineKeyboardMarkup([
         [InlineKeyboardButton(btn_manual_txt, callback_data=f"descargar_manual_user_{lang}")]
     ])
-    
+
     await update.message.reply_text(texto_final, reply_markup=keyboard, parse_mode="Markdown")
 
 async def callback_descargar_manual_usuario(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -436,8 +434,28 @@ async def callback_descargar_manual_usuario(update: Update, context: ContextType
     await query.answer()
     
     user_id = query.from_user.id
+    uid_str = str(user_id).split('.')[0].strip()
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
+    mes_actual = obtener_ahora_arg().strftime("%Y-%m")
+
+    try:
+        conn_m, cur_m = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+        cur_m.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "manualdescargado" TEXT;')
+        conn_m.commit()
+        cur_m.execute('SELECT "manualdescargado" FROM "Usuarios" WHERE "User ID" = %s', (uid_str,))
+        fila_m = cur_m.fetchone()
+        if fila_m and str(fila_m[0] or "").strip() == mes_actual:
+            cur_m.close(); conn_m.close()
+            msg_ya = traducciones.get(
+                "09_manual_ya_descargado_mes",
+                "📄 **Ya descargaste el manual este mes.**\n\nEl manual no sufrió cambios desde tu última descarga. Podés consultarlo en este mismo chat o en la carpeta de **Descargas** de tu dispositivo, y volver a descargarlo nuevamente a partir del próximo mes."
+            ).replace('\\n', '\n')
+            await query.message.reply_text(msg_ya, parse_mode="Markdown")
+            return
+        cur_m.close(); conn_m.close()
+    except Exception as e_chk:
+        logger.error(f"Error verificando manualdescargado: {e_chk}")
 
     # Convertimos a minúsculas para igualar el formato de la carpeta static (ej: static/es.pdf)
     lang_code = query.data.replace("descargar_manual_user_", "").strip().lower()
@@ -461,10 +479,17 @@ async def callback_descargar_manual_usuario(update: Update, context: ContextType
                 await context.bot.send_document(
                     chat_id=query.message.chat_id,
                     document=f_pdf,
-                    filename=f"Manual_IA_NutriBot_{lang_code.upper()}.pdf",
+                    filename=f"{lang_code}.pdf",
                     caption=txt_caption,
                     parse_mode="Markdown"
                 )
+            try:
+                conn_m2, cur_m2 = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+                cur_m2.execute('UPDATE "Usuarios" SET "manualdescargado" = %s WHERE "User ID" = %s', (mes_actual, uid_str))
+                conn_m2.commit()
+                cur_m2.close(); conn_m2.close()
+            except Exception as e_upd:
+                logger.error(f"Error guardando manualdescargado: {e_upd}")
         else:
             txt_err = traducciones.get("09_manual_err_no_encontrado", "⚠️ El archivo `{pdf_filename}` no se encuentra en el servidor.").format(pdf_filename=pdf_filename)
             await query.message.reply_text(txt_err, parse_mode="Markdown")
@@ -473,48 +498,40 @@ async def callback_descargar_manual_usuario(update: Update, context: ContextType
         txt_envio = traducciones.get("09_manual_err_envio", "❌ Ocurrió un error al intentar enviar el manual.")
         await query.message.reply_text(txt_envio)
         
-def solicitar_ai_rest_Gemini(consulta, system_instruction):
-    """
-    Respaldo aislado por REST API a Google Gemini usando exclusivamente la línea 3.x definida en bot8a.py.
-    """
-    modelos_gemini = [MODELO_TEXTO, MODELO_RESPALDO, MODELO_EMERGENCIA]
-    
-    payload = {
-        "system_instruction": {"parts": [{"text": system_instruction}]},
-        "contents": [{"parts": [{"text": consulta}]}],
-        "generationConfig": {"temperature": 0.2}
-    }
 
-    for mod in modelos_gemini:
-        if not mod:
-            continue
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{mod}:generateContent?key={API_KEY_GEMINI}"
-        try:
-            response = requests.post(url, json=payload, timeout=15)
-            if response.status_code == 200:
-                data = response.json()
-                return data['candidates'][0]['content']['parts'][0]['text']
-            else:
-                logger.warning(f"Error en API Gemini Ayuda ({mod}): {response.text}")
-        except Exception as e:
-            logger.warning(f"Excepción en API Gemini Ayuda ({mod}): {e}")
 
-    raise Exception("Fallo en todos los modelos de respaldo de Google Gemini")
     
+@requiere_registro
 async def cmd_soporte(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Activa de inmediato la bandera de escucha/texto exclusivo para hablar con la IA de soporte."""
+    # Responde directo si viene consulta en /h <pregunta>, o activa modo escucha
     user_id = update.effective_user.id
-    lang = obtener_idioma_usuario(user_id) or 'es'
+    lang = obtener_idioma_usuario(user_id) or "es"
     traducciones = obtener_traducciones_db(lang) or {}
 
-    # Activamos la bandera exclusiva
-    context.user_data['esperando_consulta_ayuda'] = True
+    consulta_directa = " ".join(context.args).strip() if context.args else ""
+    if consulta_directa:
+        from bot8a import verificar_limite_diario_ia
+        permitido, msg_limite = verificar_limite_diario_ia(user_id, tipo="texto")
+        if not permitido:
+            await update.message.reply_text(msg_limite, parse_mode="Markdown")
+            return
+        txt_buscando = traducciones.get("09_ayuda_buscando_manual", "🤖 Buscando en el manual...")
+        msg_esp = await update.message.reply_text(txt_buscando)
+        try:
+            resp = await asyncio.to_thread(solicitar_ai_rest, consulta_directa, lang, "", user_id)
+            txt_cierre = traducciones.get("09_ayuda_cierre_h", "\n\n💡 *Para realizar otra consulta, volvé a enviar el comando /h o /soporte.*").replace("\\n", "\n")
+            await msg_esp.edit_text(resp.replace("**", "*") + txt_cierre, parse_mode="Markdown")
+        except Exception:
+            await msg_esp.edit_text(traducciones.get("09_ayuda_error_manual", "❌ Error al consultar el manual."))
+        return
 
-    msg_bienvenida = traducciones.get('09_soporte_bienvenida', 
+    context.user_data["esperando_consulta_ayuda"] = True
+
+    msg_bienvenida = traducciones.get("09_soporte_bienvenida",
         "🤖 **Asistente de Soporte Técnico IA NutriBot**\n\n"
         "🎙️ **Grabá un mensaje de audio** contándome tu duda o **escribila acá abajo**.\n"
         "Te responderé al instante con texto y voz basándome en el manual oficial.\n\n"
         "*(Si querés salir de este modo sin consultar nada, escribí `/x`)*"
-    ).replace('\\n', '\n')
+    ).replace("\\n", "\n")
 
     await update.message.reply_text(msg_bienvenida, parse_mode="Markdown")

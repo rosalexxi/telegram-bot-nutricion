@@ -1,3 +1,4 @@
+import asyncio
 
 import io
 import re
@@ -27,6 +28,7 @@ from bot8a import (
     obtener_valores_clinicos_profesional,
     calcular_metricas_mensuales,
     procesar_y_enviar_informe_mensual,
+    requiere_registro,
     ADMIN_USER_ID as ADMIN_TELEGRAM_ID
 )
 
@@ -103,7 +105,7 @@ async def cmd_alertas_clinicas(update: Update, context: ContextTypes.DEFAULT_TYP
         alertas_pac = []
 
         # Analizar mes actual
-        df_u = obtener_datos_usuario(uid)
+        df_u = await asyncio.to_thread(obtener_datos_usuario, uid)
         perfil = obtener_perfil_usuario(uid, mes_target=mes_actual) or {}
         
         if not df_u.empty and 'Fecha' in df_u.columns:
@@ -185,6 +187,59 @@ async def callback_generar_epicrisis(update: Update, context: ContextTypes.DEFAU
         edad_pac = perfil.get('Edad', 'S/D')
         peso_pac = perfil.get('Peso', 'S/D')
         
+        # Evolución de peso inicial vs actual
+        peso_ini_str = "S/D"
+        var_peso_str = "S/D"
+        try:
+            conn_p, cur_p = _asegurar_tabla_y_conectar(f"Perfil_{uid}", tipo_tabla="perfil")
+            cur_p.execute(f'SELECT "PESO", "MES" FROM "Perfil_{uid}" WHERE "PESO" > 0 ORDER BY id ASC LIMIT 1')
+            f_ini = cur_p.fetchone()
+            cur_p.close(); conn_p.close()
+            if f_ini and f_ini[0]:
+                p_ini = float(f_ini[0])
+                if p_ini > 1000: p_ini /= 1000.0
+                peso_ini_str = f"{p_ini:.1f} kg ({f_ini[1] or 'Inicio'})"
+                if isinstance(peso_pac, (int, float)) or str(peso_pac).replace('.', '', 1).isdigit():
+                    diff = float(peso_pac) - p_ini
+                    var_peso_str = f"{diff:+.1f} kg"
+        except Exception:
+            pass
+
+        # Tabla de evolución nutricional (últimos 6 meses con datos)
+        tabla_ev = ""
+        df_u = await asyncio.to_thread(obtener_datos_usuario, uid)
+        if not df_u.empty and 'Fecha' in df_u.columns:
+            df_u['Mes_Filtro'] = df_u['Fecha'].astype(str).str.slice(0, 7)
+            meses_con_datos = sorted(df_u['Mes_Filtro'].dropna().unique())[-6:]
+            if meses_con_datos:
+                filas_md = [
+                    "## EVOLUCIÓN NUTRICIONAL (PROMEDIOS DIARIOS)\n",
+                    "| Mes | Cons. (kcal) | Quem. (kcal) | Neto (kcal) | Prot (g) | Carb (g) | Gras (g) | Fibr (g) |",
+                    "| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: |"
+                ]
+                for m_s in meses_con_datos:
+                    df_m = df_u[df_u['Mes_Filtro'] == m_s]
+                    mt = calcular_metricas_mensuales(df_m, perfil, user_id=uid, mes_str=m_s)
+                    filas_md.append(
+                        f"| {m_s} | {mt.get('prom_cal',0)} | {mt.get('prom_quem',0)} | {mt.get('prom_bal_neto',0)} | "
+                        f"{mt.get('prom_prot',0)} | {mt.get('prom_carb',0)} | {mt.get('prom_gras',0)} | {mt.get('prom_fibr',0)} |"
+                    )
+                tabla_ev = "\n".join(filas_md) + "\n\n"
+
+        # Presión arterial del último mes con registros
+        bloque_pres = ""
+        df_pres = await asyncio.to_thread(obtener_datos_presion_db, uid)
+        if not df_pres.empty and 'Fecha_Dia' in df_pres.columns:
+            df_pres['Mes_P'] = df_pres['Fecha_Dia'].astype(str).str.slice(0, 7)
+            ult_mes_p = sorted(df_pres['Mes_P'].dropna().unique())[-1]
+            df_pm = df_pres[df_pres['Mes_P'] == ult_mes_p]
+            if not df_pm.empty:
+                bloque_pres = (
+                    f"## CONTROL DE PRESIÓN ARTERIAL ({ult_mes_p})\n"
+                    f"* **Mediciones registradas:** {len(df_pm)}\n"
+                    f"* **Promedio Sistólica / Diastólica:** {df_pm['Alta'].mean():.0f}/{df_pm['Baja'].mean():.0f} mmHg\n\n"
+                )
+
         # Armamos el texto en Markdown puro
         contenido_md = (
             f"# RESUMEN DE HISTORIA CLÍNICA / EVOLUCIÓN NUTRICIONAL\n\n"
@@ -194,8 +249,11 @@ async def callback_generar_epicrisis(update: Update, context: ContextTypes.DEFAU
             f"## DATOS DEL PACIENTE:\n"
             f"* **Nombre:** {nombre_pac}\n"
             f"* **Edad:** {edad_pac} años\n"
-            f"* **Peso Actual Registrado:** {peso_pac} kg\n"
+            f"* **Peso Inicial:** {peso_ini_str}\n"
+            f"* **Peso Actual Registrado:** {peso_pac} kg (Variación: {var_peso_str})\n"
             f"* **ID Sistema:** {uid}\n\n"
+            f"{tabla_ev}"
+            f"{bloque_pres}"
             f"---\n\n"
             f"Constancia de tratamiento automatizado a través del sistema IA NutriBot. "
             f"El paciente se encuentra bajo seguimiento y monitoreo de las variables calóricas y de macronutrientes "
@@ -330,34 +388,33 @@ def obtener_especialidad_profesional(prof_id):
 
 def obtener_pacientes_por_medico(prof_id):
     pacientes = []
+    conn, cur = None, None
     try:
+        prof_clean = str(prof_id).split('.')[0].strip()
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
         query = """
-            SELECT "User ID", "Nombre", "Estado", "profesional"
+            SELECT "User ID", "Nombre", "Estado"
             FROM "Usuarios"
+            WHERE TRIM(SPLIT_PART("profesional", '.', 1)) = %s OR "profesional" = %s
         """
-        cur.execute(query)
+        cur.execute(query, (prof_clean, f"{prof_clean}.0"))
         filas = cur.fetchall()
-        cur.close()
-        conn.close()
 
         for fila in filas:
-            p_id = str(fila[3] or "").split('.')[0].strip()
-            if p_id == str(prof_id).strip():
-                u_id = str(fila[0] or "").split('.')[0].strip()
-                nombre = fila[1] or "Sin Nombre"
-                
-                # Estado numérico: 3 es bloqueado/inactivo. 0, 1, 2, 10, etc., son válidos.
-                try:
-                    estado_int = int(fila[2]) if fila[2] is not None else 0
-                except (ValueError, TypeError):
-                    estado_int = 0
-
-                # Si no está en estado 3 (bloqueado), se incluye en la lista del médico
-                if estado_int != 3:
-                    pacientes.append({"user_id": u_id, "nombre": nombre})
+            u_id = str(fila[0] or "").split('.')[0].strip()
+            nombre = fila[1] or "Sin Nombre"
+            estado_str = str(fila[2] if fila[2] is not None else "0").strip().lower()
+            if estado_str not in ['3', 'baja', 'suspendido']:
+                pacientes.append({"user_id": u_id, "nombre": nombre})
     except Exception as e:
         logger.error(f"Error en obtener_pacientes_por_medico para {prof_id}: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
     return pacientes
 
 # =======================================================================================================================================
@@ -368,6 +425,7 @@ def obtener_pacientes_por_medico(prof_id):
 #                    INICIO                      COMANDO REGISTRAR                              INICIO
 # =======================================================================================================================================
 
+@requiere_registro
 async def cmd_registrar_profesional(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     Comando para que un profesional se dé de alta automáticamente en el sistema.
@@ -440,7 +498,9 @@ async def callback_editar_valor_clinico_menu(update: Update, context: ContextTyp
     mapa_campos = {
         "edit_val_calorias": ("calorias_max", "Calorías Máximas / GET (ej: 2100)"),
         "edit_val_proteinas": ("proteinas_max", "Proteínas Máximas en gramos (ej: 120)"),
-        "edit_val_peso": ("peso_etapa", "Peso de Etapa en kg (ej: 80.5)")
+        "edit_val_peso": ("peso_etapa", "Peso de Etapa en kg (ej: 80.5)"),
+        "edit_val_hidratos": ("hidratos_max", "Carbohidratos Máximos en gramos (ej: 220)"),
+        "edit_val_grasas": ("grasas_max", "Grasas Máximas en gramos (ej: 65)")
     }
 
     if data in mapa_campos:
@@ -481,6 +541,10 @@ async def procesar_cambio_valor_clinico(update: Update, context: ContextTypes.DE
                 SET "calorias_min" = %s, "calorias_max" = %s, "get" = %s
                 WHERE "user_id" = %s AND "mes" = %s
             """, (cal_min, nuevo_valor, nuevo_valor, str(target_user_id), str(mes_actual)))
+        elif campo_db in ("proteinas_max", "hidratos_max", "grasas_max"):
+            col_min = campo_db.replace("_max", "_min")
+            query_upd = f'UPDATE "Valores_Clinicos_Profesional" SET "{campo_db}" = %s, "{col_min}" = LEAST(COALESCE("{col_min}", %s), %s) WHERE "user_id" = %s AND "mes" = %s'
+            cur.execute(query_upd, (nuevo_valor, nuevo_valor, nuevo_valor, str(target_user_id), str(mes_actual)))
         else:
             query_upd = f'UPDATE "Valores_Clinicos_Profesional" SET "{campo_db}" = %s WHERE "user_id" = %s AND "mes" = %s'
             cur.execute(query_upd, (nuevo_valor, str(target_user_id), str(mes_actual)))
@@ -708,6 +772,8 @@ async def callback_seleccionar_paciente_clinico(update: Update, context: Context
     keyboard = [
         [InlineKeyboardButton("🔥 Modificar Calorías/GET", callback_data="edit_val_calorias")],
         [InlineKeyboardButton("🥩 Modificar Proteínas", callback_data="edit_val_proteinas")],
+        [InlineKeyboardButton("🍞 Modificar Carbohidratos", callback_data="edit_val_hidratos")],
+        [InlineKeyboardButton("🥑 Modificar Grasas", callback_data="edit_val_grasas")],
         [InlineKeyboardButton("⚖️ Modificar Peso de Etapa", callback_data="edit_val_peso")],
         [InlineKeyboardButton("🔙 Volver al Listado", callback_data="edit_val_volver")]
     ]
@@ -733,6 +799,75 @@ async def cmd_pacientes(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await msg_espera.edit_text("ℹ️ No tenés pacientes activos asignados en este momento.", parse_mode="Markdown")
             return
 
+        # Si se pasa /pacientes <ID>, muestra últimos 3 días + PDF de presión
+        if context.args:
+            target_uid = context.args[0].strip().split('.')[0]
+            pac_obj = next((p for p in pacientes_del_medico if str(p["user_id"]) == target_uid), None)
+            if not pac_obj:
+                await msg_espera.edit_text(f"⚠️ El paciente `{target_uid}` no figura en tu cartera activa.", parse_mode="Markdown")
+                return
+
+            ahora = obtener_ahora_arg()
+            df_u = await asyncio.to_thread(obtener_datos_usuario, target_uid)
+            txt_det = f"🩺 **Detalle en Consulta — {pac_obj['nombre']}** (ID: `{target_uid}`)\n\n"
+            if df_u.empty or 'Fecha' not in df_u.columns:
+                txt_det += "⚠️ Sin ingestas registradas."
+            else:
+                fechas_ult = sorted(df_u['Fecha'].astype(str).str.strip().unique())[-3:]
+                for f_d in reversed(fechas_ult):
+                    df_d = df_u[df_u['Fecha'].astype(str).str.strip() == f_d]
+                    c_in = df_d[df_d['Calorias'] > 0]['Calorias'].sum()
+                    c_out = abs(df_d[df_d['Calorias'] < 0]['Calorias'].sum())
+                    txt_det += f"📅 **{f_d}** (In: `{c_in:.0f}` | Quem: `{c_out:.0f}` kcal)\n"
+                    for _, r in df_d.iterrows():
+                        txt_det += f"  • _{r.get('Momento','')}_: {str(r.get('Alimento',''))[:45]} (`{float(r.get('Calorias',0)):.0f}` kcal)\n"
+                    txt_det += "\n"
+
+            await msg_espera.edit_text(txt_det[:4000], parse_mode="Markdown")
+
+            df_pres = await asyncio.to_thread(obtener_datos_presion_db, target_uid)
+            if not df_pres.empty and 'Fecha_Dia' in df_pres.columns:
+                df_pres['Mes_P'] = df_pres['Fecha_Dia'].astype(str).str.slice(0, 7)
+                mes_p = ahora.strftime("%Y-%m")
+                if mes_p not in df_pres['Mes_P'].values:
+                    mes_p = sorted(df_pres['Mes_P'].dropna().unique())[-1]
+                df_pm = df_pres[df_pres['Mes_P'] == mes_p]
+                if not df_pm.empty:
+                    buf_p = io.BytesIO()
+                    doc_p = SimpleDocTemplate(buf_p, pagesize=letter, rightMargin=30, leftMargin=30, topMargin=30, bottomMargin=30)
+                    st_p = getSampleStyleSheet()
+                    hs = ParagraphStyle('HS', parent=st_p['Normal'], fontSize=9, textColor=colors.white, fontName='Helvetica-Bold', alignment=1)
+                    bs = ParagraphStyle('BS', parent=st_p['Normal'], fontSize=9, textColor=colors.HexColor('#1E293B'))
+                    el_p = [
+                        Paragraph(f"<b>Reporte de Presión Arterial — {pac_obj['nombre']} ({mes_p})</b>", st_p['Heading1']),
+                        HRFlowable(width="100%", thickness=1, color=colors.HexColor('#2563EB'), spaceAfter=10)
+                    ]
+                    td = [[Paragraph("Fecha", hs), Paragraph("Alta", hs), Paragraph("Baja", hs), Paragraph("Pulso", hs), Paragraph("Nota", hs)]]
+                    for _, rp in df_pm.iterrows():
+                        td.append([
+                            Paragraph(str(rp.get('Fecha_Hora', rp.get('Fecha_Dia', ''))), bs),
+                            Paragraph(f"{float(rp.get('Alta',0)):.0f}", bs),
+                            Paragraph(f"{float(rp.get('Baja',0)):.0f}", bs),
+                            Paragraph(f"{float(rp.get('Pulsaciones',0)):.0f}" if float(rp.get('Pulsaciones',0)) > 0 else "-", bs),
+                            Paragraph(str(rp.get('Nota', '')), bs)
+                        ])
+                    tp = Table(td, colWidths=[110, 65, 65, 65, 225])
+                    tp.setStyle(TableStyle([
+                        ('BACKGROUND', (0,0), (-1,0), colors.HexColor('#2563EB')),
+                        ('ALIGN', (0,0), (-1,-1), 'CENTER'),
+                        ('GRID', (0,0), (-1,-1), 0.5, colors.HexColor('#CBD5E1'))
+                    ]))
+                    el_p.append(tp)
+                    doc_p.build(el_p)
+                    buf_p.seek(0)
+                    await update.message.reply_document(
+                        document=buf_p,
+                        filename=f"Presion_{target_uid}_{mes_p}.pdf",
+                        caption=f"🩸 **Presión Arterial — {pac_obj['nombre']} ({mes_p})**",
+                        parse_mode="Markdown"
+                    )
+            return
+
         ahora = obtener_ahora_arg()
         meses_a_evaluar = []
         for i in range(6):
@@ -749,11 +884,9 @@ async def cmd_pacientes(update: Update, context: ContextTypes.DEFAULT_TYPE):
             u_id = pac["user_id"]
             nombre = pac["nombre"]
             
-            peso_raw = obtener_ultimo_peso(u_id)
-            if isinstance(peso_raw, dict):
-                peso_str = peso_raw.get("peso", peso_raw.get("fecha", "S/D"))
-            else:
-                peso_str = str(peso_raw) if peso_raw else "S/D"
+            perfil_dict = obtener_ultimo_perfil_dict(u_id)
+            peso_val = (perfil_dict.get("Peso") or perfil_dict.get("peso_actual")) if perfil_dict else None
+            peso_str = f"{float(peso_val):.1f} kg" if peso_val and float(peso_val) > 0 else "S/D"
 
             recs_presion_all = obtener_registros_presion(u_id)
             presion_str = obtener_ultima_presion(recs_presion_all)
@@ -768,9 +901,8 @@ async def cmd_pacientes(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
 
             historial_6m = []
-            perfil_dict = obtener_ultimo_perfil_dict(u_id)
             
-            df_u = obtener_datos_usuario(u_id) 
+            df_u = await asyncio.to_thread(obtener_datos_usuario, u_id) 
             if not df_u.empty and 'Fecha' in df_u.columns:
                 df_u['Mes_Filtro'] = df_u['Fecha'].str.slice(0, 7)
 
@@ -936,7 +1068,7 @@ async def callback_enviar_informe_paciente(update: Update, context: ContextTypes
 
     try:
         # Obtener datos y calcular métricas del mes actual para la previsualización
-        df_u = obtener_datos_usuario(target_user_id) 
+        df_u = await asyncio.to_thread(obtener_datos_usuario, target_user_id) 
         perfil = obtener_perfil_usuario(target_user_id, mes_target=mes_actual) or {}
         
         if not df_u.empty and 'Fecha' in df_u.columns:
@@ -1152,14 +1284,14 @@ async def cmd_generar_manual_pdf(update: Update, context: ContextTypes.DEFAULT_T
 
     resumen_comandos = (
         "🩺 **Panel de Control — Guía de Comandos Profesionales**\n\n"
-        "• `/pacientes`: Reporte clínico consolidado en PDF (últimos 6 meses).\n"
+        "• `/pacientes`: Reporte clínico consolidado en PDF (últimos 6 meses) o `/pacientes ID` para ver últimos 3 días y PDF de presión.\n"
         "• `/alertas`: Escáner en vivo solo con pacientes que presentan desvíos o inactividad.\n"
         "• `/informe`: Previsualiza y reenvía el informe mensual en PDF (con o sin nota).\n"
         "• `/valores`: Consulta metas actuales y modifica Calorías/GET, Proteínas y Peso de Etapa.\n"
         "• `/nota`: Envía indicaciones médicas directas y unidireccionales a un paciente.\n"
         "• `/anuncio`: Envía un mensaje masivo a todos tus pacientes activos.\n"
         "• `/epicrisis` (o `/obrasocial`): Genera el resumen de historia clínica editable (`.md` para Word).\n"
-        "• `/manual`: Muestra esta guía y descarga el manual completo en PDF."
+        "• `/baja`: Desvincula un paciente de tu cartera mediante menú interactivo.\n• `/manual`: Muestra esta guía y descarga el manual completo en PDF."
     )
     await update.message.reply_text(resumen_comandos, parse_mode="Markdown")
 
@@ -1189,3 +1321,87 @@ async def cmd_generar_manual_pdf(update: Update, context: ContextTypes.DEFAULT_T
 # ==========================================================================================================================================
 
 
+
+
+async def cmd_baja_paciente(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Comando /baja: Despliega botones con los pacientes activos para desvincular uno."""
+    prof_id = str(update.effective_user.id).strip()
+    if not obtener_especialidad_profesional(prof_id):
+        await update.message.reply_text("⛔ **Acceso denegado:** Este comando es exclusivo para profesionales registrados.", parse_mode="Markdown")
+        return
+
+    pacientes = obtener_pacientes_por_medico(prof_id)
+    if not pacientes:
+        await update.message.reply_text("📋 No tenés pacientes activos asignados en este momento.", parse_mode="Markdown")
+        return
+
+    keyboard = [
+        [InlineKeyboardButton(f"👤 {p['nombre']} (ID: {p['user_id']})", callback_data=f"baja_pac_sel_{p['user_id']}")]
+        for p in pacientes
+    ]
+    keyboard.append([InlineKeyboardButton("❌ Cancelar", callback_data="baja_pac_cancel")])
+
+    await update.message.reply_text(
+        "📤 **Desvincular Paciente (Alta / Baja de Cartera)**\n\n"
+        "Seleccioná el paciente que deseás desvincular de tu seguimiento:",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+        parse_mode="Markdown"
+    )
+
+async def callback_baja_paciente(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Confirma y ejecuta la desvinculación del paciente pasando su profesional a 123456789."""
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+    prof_id = str(query.from_user.id).strip()
+
+    if data == "baja_pac_cancel":
+        await query.edit_message_text("❌ Operación cancelada.")
+        return
+
+    if data.startswith("baja_pac_sel_"):
+        uid = data.replace("baja_pac_sel_", "").strip()
+        pacientes = obtener_pacientes_por_medico(prof_id)
+        pac = next((p for p in pacientes if str(p["user_id"]) == uid), None)
+        nombre = pac["nombre"] if pac else f"ID {uid}"
+
+        keyboard = InlineKeyboardMarkup([
+            [InlineKeyboardButton("✅ Sí, desvincular", callback_data=f"baja_pac_conf_{uid}")],
+            [InlineKeyboardButton("❌ Cancelar", callback_data="baja_pac_cancel")]
+        ])
+        await query.edit_message_text(
+            f"⚠️ **Confirmación de Desvinculación**\n\n"
+            f"¿Estás seguro que deseás desvincular a **{nombre}** (ID: `{uid}`) de tu lista de pacientes?\n\n"
+            f"_El paciente pasará a operar de forma autónoma (ID genérico `123456789`)._",
+            reply_markup=keyboard,
+            parse_mode="Markdown"
+        )
+        return
+
+    if data.startswith("baja_pac_conf_"):
+        uid = data.replace("baja_pac_conf_", "").strip()
+        try:
+            conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+            cur.execute(
+                'UPDATE "Usuarios" SET "profesional" = %s, "profesional_pendiente" = NULL WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s',
+                ("123456789", uid, f"{uid}.0")
+            )
+            conn.commit()
+            cur.close(); conn.close()
+
+            await query.edit_message_text(
+                f"✅ **Paciente desvinculado con éxito.**\n\n"
+                f"El usuario `{uid}` fue removido de tu cartera y volvió al modo autónomo (`123456789`).",
+                parse_mode="Markdown"
+            )
+            try:
+                await context.bot.send_message(
+                    chat_id=int(uid),
+                    text="ℹ️ Tu profesional ha finalizado la supervisión clínica de tu cuenta. Podés seguir usando **IA NutriBot** normalmente de forma autónoma.",
+                    parse_mode="Markdown"
+                )
+            except Exception as e_n:
+                logger.error(f"No se pudo notificar desvinculación al paciente {uid}: {e_n}")
+        except Exception as e:
+            logger.error(f"Error desvinculando paciente {uid}: {e}")
+            await query.edit_message_text(f"❌ Error al desvincular al paciente: {e}")
