@@ -28,11 +28,7 @@ import time
 
 from datetime import time as dt_time
 
-# ==============================================================================
-# ⚠️ PROVISORIO PARA PRUEBAS EN ESTE SERVIDOR — VOLVER A PRODUCCIÓN AL TERMINAR
-# PRODUCCIÓN: WEB_BASE_URL = "https://ianutribot.com"
-# ==============================================================================
-WEB_BASE_URL = "https://ianutribot.com"
+WEB_BASE_URL = os.getenv("WEB_BASE_URL", "https://ianutribot.com").rstrip("/")
 
 from administrador import *
 
