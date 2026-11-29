@@ -108,7 +108,8 @@ async def cmd_desarmar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE)
             "/pacientes": "/patients", "/informe": "/report", "/nota": "/note",
             "/valores": "/values", "/manual": "/manual", "/descargar": "/download",
             "/cargar": "/upload", "/subir": "/upload", "/desarmar": "/disassemble",
-            "/armar": "/assemble", "/cobrar": "/charge"
+            "/armar": "/assemble", "/cobrar": "/charge",
+            "/actividad": "/activity", "/menu": "/menu", "/h": "/h", "/soporte": "/support"
         }
 
         comandos_regex = '|'.join(map(re.escape, mapa_comandos_ingles.keys()))
@@ -452,7 +453,8 @@ async def cmd_descargar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     mensaje_espera = await update.message.reply_text(msg_consultando, parse_mode="Markdown")
 
     try:
-        conn, cur = _asegurar_tabla_y_conectar(nombre_tabla, tipo_tabla="comida")
+        conn = _obtener_conexion_db()
+        cur = conn.cursor()
         query = f'SELECT * FROM "{nombre_tabla}"'
         df = pd.read_sql(query, conn)
         

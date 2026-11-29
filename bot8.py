@@ -2078,12 +2078,13 @@ async def cmd_pagar(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 p_pref = str(fu[2] or "").strip()
                 venc_u = str(fu[3] or "").strip()
                 if est_u == "0":
-                    etq_plan = "Plan Básico (Gratuito)"
+                    etq_plan = traducciones.get("10_pagar_plan_basico_gratuito", "Plan Básico (Gratuito)")
                 else:
-                    etq_plan = f"{p_act}" + (f" (vence: {venc_u})" if venc_u else "")
-                info_plan_actual = f"📌 **Tu plan actual:** `{etq_plan}`\n"
+                    vence_txt = traducciones.get("10_pagar_vence", " (vence: {venc_u})").format(venc_u=venc_u) if venc_u else ""
+                    etq_plan = f"{traducciones.get(p_act, p_act)}{vence_txt}"
+                info_plan_actual = traducciones.get("10_pagar_tu_plan_actual", "📌 **Tu plan actual:** `{etq_plan}`").format(etq_plan=etq_plan) + "\n"
                 if p_pref:
-                    info_plan_actual += f"🔄 **Próximo plan elegido (día 5):** `{p_pref}`\n"
+                    info_plan_actual += traducciones.get("10_pagar_prox_plan", "🔄 **Próximo plan elegido (día 5):** `{p_pref}`").format(p_pref=traducciones.get(p_pref, p_pref)) + "\n"
                 info_plan_actual += "\n"
         except Exception:
             pass
@@ -2118,7 +2119,7 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if data == "rescate_mensual":
         try:
             hoy = obtener_ahora_arg()
-            info_r = obtener_datos_rescate_basico(hoy.day)
+            info_r = obtener_datos_rescate_basico(hoy.day, user_id=user_id, traducciones=traducciones)
             payload_rescate = f"rescate_mensual_bonif_{user_id}" if info_r["bonificado"] else f"rescate_mensual_{user_id}"
             precios = [LabeledPrice(info_r["item_desc"], info_r["estrellas"])]
 
@@ -2167,7 +2168,7 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         msg_enviado_tpl = traducciones.get(
             "10_pagar_preferido_guardado",
-            "✅ **¡Plan preferido guardado!**\n\nHas seleccionado: **{descripcion} ({estrellas} Estrellas/mes)**.\n📅 La facturación general se emite el **día 1 de cada mes**. Si excedés tu cuota diaria antes de esa fecha, te enviaremos el prorrateo por los días restantes."
+            "✅ **¡Plan preferido guardado!**\n\nHas seleccionado: **{descripcion} ({estrellas} Estrellas/mes)**.\n📅 La facturación general se emite el **día 5 de cada mes**."
         )
         await query.edit_message_text(msg_enviado_tpl.format(descripcion=descripcion, estrellas=estrellas).replace('\\n', '\n'), parse_mode="Markdown")
 
@@ -3480,19 +3481,16 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
                 if es_gratuito and (d_q1 < 12 or d_q2 < 12):
                     falt_q1 = max(0, 12 - d_q1)
                     falt_q2 = max(0, 12 - d_q2)
-                    msg_d2 = (
-                        f"⚠️ **Aviso previo al cierre (Día 5):**\n\n"
-                        f"Revisamos tus registros del mes pasado: completaste `{d_q1}/12` días en la 1.ª quincena y `{d_q2}/12` en la 2.ª quincena "
-                        f"(te faltan `{falt_q1 + falt_q2}` días en total).\n"
-                        f"Tenés tiempo hasta el **día 5** para cargar los días faltantes y mantener tu **Plan Básico Gratuito**."
-                    )
+                    msg_d2 = traducciones.get(
+                        "08_notif_dia2_gratuito",
+                        "⚠️ **Aviso previo al cierre (Día 5):**\n\nRevisamos tus registros del mes pasado: completaste `{d_q1}/12` días en la 1.ª quincena y `{d_q2}/12` en la 2.ª quincena (te faltan `{falt_total}` días en total).\nTenés tiempo hasta el **día 5** para cargar los días faltantes y mantener tu **Plan Básico Gratuito**."
+                    ).format(d_q1=d_q1, d_q2=d_q2, falt_total=falt_q1 + falt_q2).replace("\\n", "\n")
                     await context.bot.send_message(chat_id=user_id, text=msg_d2, parse_mode="Markdown")
                 elif not es_gratuito and (d_q1 + d_q2) < 10:
-                    msg_d2_pago = (
-                        f"ℹ️ **Aviso previo al resumen mensual (Día 5):**\n\n"
-                        f"Llevás `{d_q1 + d_q2}` días válidos registrados del mes pasado (se requieren al menos 10). "
-                        f"Si no completás tus registros antes del día 5, no se podrá emitir tu resumen mensual automático."
-                    )
+                    msg_d2_pago = traducciones.get(
+                        "08_notif_dia2_pago",
+                        "ℹ️ **Aviso previo al resumen mensual (Día 5):**\n\nLlevás `{dias_tot}` días válidos registrados del mes pasado (se requieren al menos 10). Si no completás tus registros antes del día 5, no se podrá emitir tu resumen mensual automático."
+                    ).format(dias_tot=d_q1 + d_q2).replace("\\n", "\n")
                     await context.bot.send_message(chat_id=user_id, text=msg_d2_pago, parse_mode="Markdown")
 
             if es_dia_20 and es_gratuito:
@@ -3501,11 +3499,10 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
                 registros_u = await asyncio.to_thread(obtener_registros_usuario, user_id)
                 d_q1_act = evaluar_dias_validos(registros_u, ini_q1_act, fin_q1_act)
                 if d_q1_act < 12:
-                    msg_d20 = (
-                        f"⚠️ **Preaviso de constancia (Plan Gratuito):**\n\n"
-                        f"En la primera quincena de este mes registraste `{d_q1_act}/12` días válidos. "
-                        f"Recordá completar los días pendientes antes del día 5 del mes próximo para conservar tu beneficio gratuito."
-                    )
+                    msg_d20 = traducciones.get(
+                        "08_notif_dia20_gratuito",
+                        "⚠️ **Preaviso de constancia (Plan Gratuito):**\n\nEn la primera quincena de este mes registraste `{d_q1_act}/12` días válidos. Recordá completar los días pendientes antes del día 5 del mes próximo para conservar tu beneficio gratuito."
+                    ).format(d_q1_act=d_q1_act).replace("\\n", "\n")
                     await context.bot.send_message(chat_id=user_id, text=msg_d20, parse_mode="Markdown")
 
             if es_dia_5 and es_gratuito:
@@ -3538,17 +3535,14 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
                         await asyncio.to_thread(actualizar_estado_usuario, str(user_id), "3")
                         _, dias_en_mes = calendar.monthrange(hoy.year, hoy.month)
                         dias_restantes = dias_en_mes - hoy.day
-                        info_r = obtener_datos_rescate_basico(hoy.day)
+                        info_r = obtener_datos_rescate_basico(hoy.day, user_id=user_id, traducciones=traducciones)
                         estrellas_prorrateadas = info_r["estrellas"]
                         if 'facturar_saldo_del_mes' in globals():
                             await facturar_saldo_del_mes(context, user_id, dias_restantes, estrellas_prorrateadas)
-                        msg_fin = (
-                            f"❌ **Plan gratuito finalizado.**\n\n"
-                            f"En el mes anterior no se alcanzó el mínimo de 12 días por quincena (`{d_q1}/12` y `{d_q2}/12`) "
-                            f"o se detectaron registros fuera de rango.\n"
-                            f"Para continuar usando **IA NutriBot**, aboná la factura del Plan Básico (`{estrellas_prorrateadas} ⭐`) que te enviamos arriba. "
-                            f"Al mes siguiente podrás elegir cualquier otro plan desde `/planes`."
-                        )
+                        msg_fin = traducciones.get(
+                            "08_notif_dia5_fin_gratuito",
+                            "❌ **Plan gratuito finalizado.**\n\nEn el mes anterior no se alcanzó el mínimo de 12 días por quincena (`{d_q1}/12` y `{d_q2}/12`) o se detectaron registros fuera de rango.\nPara continuar usando **IA NutriBot**, aboná la factura del Plan Básico (`{estrellas_prorrateadas} ⭐`) que te enviamos arriba. Al mes siguiente podrás elegir cualquier otro plan desde `/planes`."
+                        ).format(d_q1=d_q1, d_q2=d_q2, estrellas_prorrateadas=estrellas_prorrateadas).replace("\\n", "\n")
                         await context.bot.send_message(chat_id=user_id, text=msg_fin, parse_mode="Markdown")
                     else:
                         logger.info(f"Usuario {user_id} perdonado en auditoría del día 5 por ser usuario nuevo (<30 días).")

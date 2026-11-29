@@ -1516,7 +1516,7 @@ def verificar_limite_diario_ia(user_id, tipo="texto") -> tuple[bool, str]:
         # 2. Leer topes dinámicamente desde la tabla Planes (solo Básico y Sin IA tienen respaldo fijo)
         limite_fotos, limite_textos = None, None
         plan_activo = plan_raw
-        if any(k in plan_raw for k in ["free", "manual", "sin_ia"]):
+        if any(k in plan_raw for k in ["free", "manual", "sin_ia", "sinia"]):
             plan_activo = "manual"
             limite_fotos, limite_textos = 0, 0
         else:
@@ -1566,8 +1566,8 @@ def verificar_limite_diario_ia(user_id, tipo="texto") -> tuple[bool, str]:
                     notificar_abuso_admin(uid, f"Límite diario FOTOS ({plan_activo}) alcanzado: {limite_fotos}/{limite_fotos}")
                 msg = traducciones.get(
                     "06_bot_limite_fotos_diario",
-                    f"⛔ **Límite diario de imágenes alcanzado ({limite_fotos}/{limite_fotos}).**\n\nPodés seguir registrando tus ingestas manualmente con `/menu` o volver a enviar fotos mañana."
-                ).replace('\\n', '\n')
+                    "⛔ **Límite diario de imágenes alcanzado ({limite_fotos}/{limite_fotos}).**\n\nPodés seguir registrando tus ingestas manualmente con `/menu` o volver a enviar fotos mañana."
+                ).replace('\\n', '\n').format(limite_fotos=limite_fotos)
                 return False, msg
             
             cur.execute('UPDATE "Uso_IA_Diario" SET "fotos" = "fotos" + 1 WHERE "user_id" = %s AND "fecha" = %s', (uid, hoy_str))
@@ -1578,8 +1578,8 @@ def verificar_limite_diario_ia(user_id, tipo="texto") -> tuple[bool, str]:
                     notificar_abuso_admin(uid, f"Límite diario TEXTO ({plan_activo}) alcanzado: {limite_textos}/{limite_textos}")
                 msg = traducciones.get(
                     "06_bot_limite_texto_diario",
-                    f"⛔ **Límite diario de consultas a la IA alcanzado ({limite_textos}/{limite_textos}).**\n\nPodés seguir utilizando tus comandos manuales (`/menu`, `/actividad`, `/presi`) o volver a consultar mañana."
-                ).replace('\\n', '\n')
+                    "⛔ **Límite diario de consultas a la IA alcanzado ({limite_textos}/{limite_textos}).**\n\nPodés seguir utilizando tus comandos manuales (`/menu`, `/actividad`, `/presi`) o volver a consultar mañana."
+                ).replace('\\n', '\n').format(limite_textos=limite_textos)
                 return False, msg
             
             cur.execute('UPDATE "Uso_IA_Diario" SET "textos" = "textos" + 1 WHERE "user_id" = %s AND "fecha" = %s', (uid, hoy_str))
@@ -1597,6 +1597,48 @@ def verificar_limite_diario_ia(user_id, tipo="texto") -> tuple[bool, str]:
         if conn:
             try: conn.close()
             except: pass
+
+def consultar_disponibilidad_ia_texto(user_id) -> bool:
+    """Consulta de solo lectura (sin consumir cuota) si el usuario tiene consultas de IA disponibles hoy."""
+    if not user_id:
+        return False
+    uid = str(user_id).split('.')[0].strip()
+    hoy_str = obtener_ahora_arg().strftime("%Y-%m-%d")
+    conn, cur = None, None
+    try:
+        conn, cur = _asegurar_tabla_y_conectar("Uso_IA_Diario", tipo_tabla="uso_ia")
+        cur.execute('SELECT "plan_activo" FROM "Usuarios" WHERE "User ID" = %s', (uid,))
+        fila_plan = cur.fetchone()
+        plan_raw = str(fila_plan[0]).strip().lower() if fila_plan and fila_plan[0] else "basico_1m"
+        if any(k in plan_raw for k in ["free", "manual", "sin_ia", "sinia"]):
+            return False
+        limite_textos = None
+        try:
+            cur.execute('SELECT "textos_diarios" FROM "Planes" WHERE LOWER("plan_id") = %s LIMIT 1', (plan_raw,))
+            fila_lim = cur.fetchone()
+            if fila_lim and fila_lim[0] is not None:
+                limite_textos = int(fila_lim[0])
+        except Exception:
+            pass
+        if limite_textos is None:
+            limite_textos = 20
+        if limite_textos <= 0:
+            return False
+        cur.execute('SELECT "textos" FROM "Uso_IA_Diario" WHERE "user_id" = %s AND "fecha" = %s', (uid, hoy_str))
+        consumo = cur.fetchone()
+        textos_usados = int(consumo[0] or 0) if consumo else 0
+        return textos_usados < limite_textos
+    except Exception as e:
+        logger.error(f"Error en consultar_disponibilidad_ia_texto para {uid}: {e}")
+        return True
+    finally:
+        if cur:
+            try: cur.close()
+            except: pass
+        if conn:
+            try: conn.close()
+            except: pass
+
 # --- FIN CONTROL DE LÍMITE DIARIO DE IA Y AVISO AL ADMIN ---
 
 def parse_raw_val(val):

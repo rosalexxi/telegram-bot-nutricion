@@ -301,9 +301,10 @@ def obtener_promedio_calorias_mes_actual(u_id, ahora):
             df_u['Mes_Filtro'] = df_u['Fecha'].astype(str).str.slice(0, 7)
             df_mes = df_u[df_u['Mes_Filtro'] == mes_actual_str]
             if not df_mes.empty and 'Calorias' in df_mes.columns:
-                calorias_mes = [float(c) for c in df_mes['Calorias'] if float(c) > 0]
-                if calorias_mes:
-                    prom_cal = sum(calorias_mes) / len(calorias_mes)
+                df_pos = df_mes[df_mes['Calorias'].astype(float) > 0]
+                dias_unicos = df_pos['Fecha'].astype(str).str.strip().nunique()
+                if dias_unicos > 0:
+                    prom_cal = float(df_pos['Calorias'].astype(float).sum()) / dias_unicos
                     calorias_str = f"{round(prom_cal)} kcal/día"
     except Exception as e:
         logger.error(f"Error en obtener_promedio_calorias_mes_actual para {u_id}: {e}")
@@ -530,8 +531,31 @@ async def procesar_cambio_valor_clinico(update: Update, context: ContextTypes.DE
     try:
         nuevo_valor = float(texto_ingresado)
         
-        # Conectar a Supabase y actualizar el registro clínico
+        # Conectar a Supabase y asegurar que exista fila para este usuario/mes antes de actualizar
         conn, cur = _asegurar_tabla_y_conectar("Valores_Clinicos_Profesional", tipo_tabla="comidas_precargadas")
+        cur.execute(
+            'SELECT id FROM "Valores_Clinicos_Profesional" WHERE "user_id" = %s AND "mes" = %s LIMIT 1',
+            (str(target_user_id), str(mes_actual))
+        )
+        if not cur.fetchone():
+            perfil_u = obtener_perfil_usuario(target_user_id, mes_target=mes_actual) or {}
+            peso_u = float(perfil_u.get('PESO', perfil_u.get('Peso', 70)) or 70)
+            altura_u = float(perfil_u.get('ALTURA', perfil_u.get('Altura', 170)) or 170)
+            edad_u = int(float(perfil_u.get('EDAD', perfil_u.get('Edad', 40)) or 40))
+            sexo_u = str(perfil_u.get('GENERO', perfil_u.get('Sexo', 'M')) or 'M')
+            peso_ideal = calcular_peso_ideal(sexo_u, altura_u, edad=edad_u)
+            peso_etapa = calcular_peso_etapa(peso_u, peso_ideal, perfil_u.get('Ritmo', 'moderado'))
+            tmb_u, get_u = calcular_tmb_y_get(peso_u, altura_u, edad_u, sexo_u, actividad=1.375)
+            prof_actual_id = str(update.effective_user.id).strip()
+            cur.execute("""
+                INSERT INTO "Valores_Clinicos_Profesional"
+                ("user_id", "prof_id", "mes", "tmb", "get", "peso_etapa", "calorias_min", "calorias_max", "proteinas_min", "proteinas_max", "hidratos_min", "hidratos_max", "grasas_min", "grasas_max", "fibras_min")
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+            """, (
+                str(target_user_id), prof_actual_id, str(mes_actual), tmb_u, get_u, peso_etapa,
+                max(800.0, get_u - 300.0), get_u, 80, 110, 150, 220, 45, 65, 25
+            ))
+            conn.commit()
         
         # Si es calorías, actualizamos un rango lógico (ej: min y max simétricos o ajustados)
         if campo_db == "calorias_max":

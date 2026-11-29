@@ -4,6 +4,8 @@ import io
 import logging
 import requests
 import asyncio
+import shutil
+import subprocess
 from gtts import gTTS
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import ContextTypes
@@ -62,12 +64,28 @@ def generar_audio_memoria(texto: str, lang: str = 'es'):
     if lang_code not in ['es', 'en', 'pt', 'fr', 'it', 'de']:
         lang_code = 'es'
         
-    tts = gTTS(text=texto_limpio, lang=lang_code, slow=False)
-    buffer = io.BytesIO()
-    tts.write_to_fp(buffer)
-    buffer.seek(0)
-    
-    return buffer
+    tld_val = 'com.ar' if lang_code == 'es' else 'com'
+    tts = gTTS(text=texto_limpio, lang=lang_code, tld=tld_val, slow=False)
+    mp3_buf = io.BytesIO()
+    tts.write_to_fp(mp3_buf)
+    mp3_bytes = mp3_buf.getvalue()
+
+    if shutil.which("ffmpeg"):
+        try:
+            proc = subprocess.run(
+                ["ffmpeg", "-y", "-i", "pipe:0", "-filter:a", "atempo=0.88", "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"],
+                input=mp3_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20
+            )
+            if proc.returncode == 0 and proc.stdout:
+                out_buf = io.BytesIO(proc.stdout)
+                out_buf.name = "respuesta.ogg"
+                out_buf.seek(0)
+                return out_buf
+        except Exception as e_ff:
+            logger.warning(f"No se pudo ajustar velocidad con ffmpeg: {e_ff}")
+
+    mp3_buf.seek(0)
+    return mp3_buf
 
 
 def transcribir_audio_groq(audio_bytes: bytes) -> str:
