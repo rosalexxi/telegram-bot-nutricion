@@ -31,9 +31,9 @@ logger = logging.getLogger(__name__)
 
 
 def leer_manual_md(es_profesional: bool = False):
-    """Si es profesional lee solo profesional.md; si es usuario lee solo manual.md."""
+    """Si es profesional lee profesional_ayuda.md; si es usuario lee manual.md."""
     if es_profesional:
-        rutas = [os.path.join("static", "profesional.md"), "profesional.md"]
+        rutas = [os.path.join("static", "profesional_ayuda.md"), "profesional_ayuda.md"]
     else:
         rutas = [os.path.join("static", "manual.md"), "manual.md"]
 
@@ -569,54 +569,67 @@ async def procesar_audio_ayuda(update: Update, context: ContextTypes.DEFAULT_TYP
         
 @requiere_registro
 async def cmd_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Muestra la guía estática y el botón de descarga del manual en PDF, unificando /start y /ayuda."""
+    """Muestra la guía estática y el botón de descarga del manual en PDF, diferenciando Usuario vs Profesional."""
     user = update.effective_user
     user_id = user.id
 
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
+    es_prof = await asyncio.to_thread(_es_usuario_profesional, user_id)
 
-    texto_ayuda = traducciones.get('09_ayuda_mensaje_guia',
-        "👋 *¡Guía rápida de comandos e ingresos disponibles!*\n\n"
-        "📌 *Comandos Principales:*\n"
-        "• `/actividad`: Registro manual sin IA, resumen mensual y PDF.\n"
-        "• `/alta`: Apertura de cuenta ingresando tus datos.\n"
-        "• `/ayuda`: Resumen de comandos y manual en PDF.\n"
-        "• `/barra`: Ingresa un comestible por código de barras numérico (sin IA).\n"
-        "• `/borracomida`: Borra una comida de tu planilla precargada.\n"
-        "• `/comidas`: Planilla de comidas precargadas y PDF.\n"
-        "• `/dia`: Consulta de ingestas por día y PDF.\n"
-        "• `/eliminar`: Borra ingestas y actividades registradas.\n"
-        "• `/menu`: Ingreso manual de comidas sin IA.\n"
-        "• `/mes`: Reporte mensual de calorías y PDF.\n"
-        "• `/perfil`: Actualización de peso mensual, biometría, ritmo e idioma.\n"
-        "• `/planes`: Elegir el plan o promoción de pago vigente.\n"
-        "• `/presi`: Registro y consulta de presión arterial (manual y PDF).\n"
-        "• `/receta`: Calculadora Web para armar y guardar recetas.\n"
-        "• `/semana`: Estadística semanal (calorías, macros, actividad).\n"
-        "• `/h`: Consultar el manual a la IA (texto o audio).\n"
-        "• `/x`: Cancelar comando en curso.\n\n"
-        "📌 *Métodos de Registro y Consultas Directas:*\n"
-        "• *Ingestas con IA:* 📝 Texto, 🎤 Audio, 📸 Foto (plato o código de barras).\n"
-        "• *Ingestas sin IA:* 📝 `*CODIGO` (planilla precargada), `/menu` o `/barra`.\n"
-        "• *Presión arterial:* 📸 Foto del tensiómetro digital o `/presi`.\n"
-        "• *Actividad física:* 📝 Texto, 🎤 Audio (con IA) o `/actividad` (manual).\n"
-        "• *Consultas por audio:* 🎤 Pedí tu resumen diario, semanal o mensual.\n\n"
-        "🤖 *Asistente Virtual Inteligente:*\n"
-        "Si tenés una duda sobre cómo usar el bot, escribí `/h` seguido de tu pregunta, o enviá `/h` solo para consultarme por audio.\n"
-        "👉 *Ejemplo:* `/h ¿cómo borro un desayuno?`\n\n"
-        "📄 También podés descargar el manual completo en PDF acá abajo:"
-    ).replace('\\n', '\n')
+    if es_prof:
+        texto_ayuda = traducciones.get('09_ayuda_mensaje_guia_prof',
+            "🩺 *Panel de Control — Guía de Comandos Profesionales*\n\n"
+            "• `/pacientes`: Reporte clínico consolidado en PDF (últimos 6 meses) o `/pacientes ID` para ver últimos 3 días y PDF de presión.\n"
+            "• `/alertas`: Escáner en vivo solo con pacientes que presentan desvíos o inactividad.\n"
+            "• `/informe`: Previsualiza y reenvía el informe mensual en PDF (con o sin nota).\n"
+            "• `/valores`: Consulta metas actuales y modifica Calorías/GET, Proteínas, Carbohidratos, Grasas y Peso de Etapa.\n"
+            "• `/nota`: Envía indicaciones médicas directas y unidireccionales a un paciente.\n"
+            "• `/anuncio`: Envía un mensaje masivo a todos tus pacientes activos.\n"
+            "• `/epicrisis` (o `/obrasocial`): Genera el resumen de historia clínica editable compatible con Word.\n"
+            "• `/baja`: Desvincula un paciente de tu cartera mediante menú interactivo.\n"
+            "• `/manual` o `/ayuda`: Muestra esta guía y descarga el manual operativo profesional en PDF.\n"
+            "• `/h` o `/soporte`: Abre el Centro de Ayuda Interactivo por menú (profesional + guía del paciente).\n\n"
+            "📄 Descargá el manual operativo profesional en PDF acá abajo:"
+        ).replace('\\n', '\n')
 
-    import re
+        btn_manual_txt = traducciones.get('09_btn_descargar_manual_prof', "📄 Descargar Manual Profesional en PDF")
+        callback_pdf = "descargar_manual_user_profesional"
+    else:
+        texto_ayuda = traducciones.get('09_ayuda_mensaje_guia',
+            "👋 *¡Guía rápida de comandos e ingresos disponibles!*\n\n"
+            "📌 *Comandos Principales:*\n"
+            "• `/actividad`: Registro manual sin IA, resumen mensual y PDF.\n"
+            "• `/alta`: Apertura de cuenta ingresando tus datos.\n"
+            "• `/ayuda`: Resumen de comandos y manual en PDF.\n"
+            "• `/barra`: Ingresa un comestible por código de barras numérico (sin IA).\n"
+            "• `/borracomida`: Borra una comida de tu planilla precargada.\n"
+            "• `/comidas`: Planilla de comidas precargadas y PDF.\n"
+            "• `/dia`: Consulta de ingestas por día y PDF.\n"
+            "• `/eliminar`: Borra ingestas y actividades registradas.\n"
+            "• `/menu`: Ingreso manual de comidas sin IA.\n"
+            "• `/mes`: Reporte mensual de calorías y PDF.\n"
+            "• `/perfil`: Actualización de peso mensual, biometría, ritmo e idioma.\n"
+            "• `/planes`: Elegir el plan o promoción de pago vigente.\n"
+            "• `/presi`: Registro y consulta de presión arterial (manual y PDF).\n"
+            "• `/receta`: Calculadora Web para armar y guardar recetas.\n"
+            "• `/semana`: Estadística semanal (calorías, macros, actividad).\n"
+            "• `/h`: Centro de ayuda (con IA o menú interactivo según tu plan).\n"
+            "• `/x`: Cancelar comando en curso.\n\n"
+            "📄 También podés descargar el manual completo en PDF acá abajo:"
+        ).replace('\\n', '\n')
+
+        btn_manual_txt = traducciones.get('09_btn_descargar_manual', "📄 Descargar Manual Completo en PDF")
+        callback_pdf = f"descargar_manual_user_{lang}"
+
     texto_final = re.sub(r'\n{2,}', '\n\n', texto_ayuda)
 
-    btn_manual_txt = traducciones.get('09_btn_descargar_manual', "📄 Descargar Manual Completo en PDF")
     keyboard = InlineKeyboardMarkup([
-        [InlineKeyboardButton(btn_manual_txt, callback_data=f"descargar_manual_user_{lang}")]
+        [InlineKeyboardButton(btn_manual_txt, callback_data=callback_pdf)]
     ])
 
     await update.message.reply_text(texto_final, reply_markup=keyboard, parse_mode="Markdown")
+
 
 async def callback_descargar_manual_usuario(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
@@ -628,84 +641,107 @@ async def callback_descargar_manual_usuario(update: Update, context: ContextType
     traducciones = obtener_traducciones_db(lang) or {}
     mes_actual = obtener_ahora_arg().strftime("%Y-%m")
 
-    try:
-        conn_m, cur_m = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        cur_m.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "manualdescargado" TEXT;')
-        conn_m.commit()
-        cur_m.execute('SELECT "manualdescargado" FROM "Usuarios" WHERE "User ID" = %s', (uid_str,))
-        fila_m = cur_m.fetchone()
-        if fila_m and str(fila_m[0] or "").strip() == mes_actual:
-            cur_m.close(); conn_m.close()
-            msg_ya = traducciones.get(
-                "09_manual_ya_descargado_mes",
-                "📄 **Ya descargaste el manual este mes.**\n\nEl manual no sufrió cambios desde tu última descarga. Podés consultarlo en este mismo chat o en la carpeta de **Descargas** de tu dispositivo, y volver a descargarlo nuevamente a partir del próximo mes."
-            ).replace('\\n', '\n')
-            await query.message.reply_text(msg_ya, parse_mode="Markdown")
-            return
-        cur_m.close(); conn_m.close()
-    except Exception as e_chk:
-        logger.error(f"Error verificando manualdescargado: {e_chk}")
+    data_cb = query.data.replace("descargar_manual_user_", "").strip().lower()
+    es_manual_prof = (data_cb == "profesional")
 
-    # Convertimos a minúsculas para igualar el formato de la carpeta static (ej: static/es.pdf)
-    lang_code = query.data.replace("descargar_manual_user_", "").strip().lower()
-    pdf_filename = f"{lang_code}.pdf"
-    
-    # Buscamos primero en static/ y luego en la raíz como respaldo
-    rutas_posibles = [
-        os.path.join("static", pdf_filename),
-        pdf_filename,
-        os.path.join("static", "es.pdf"),
-        "es.pdf",
-        os.path.join("static", "manual.pdf")
-    ]
+    if not es_manual_prof:
+        try:
+            conn_m, cur_m = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+            cur_m.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "manualdescargado" TEXT;')
+            conn_m.commit()
+            cur_m.execute('SELECT "manualdescargado" FROM "Usuarios" WHERE "User ID" = %s', (uid_str,))
+            fila_m = cur_m.fetchone()
+            if fila_m and str(fila_m[0] or "").strip() == mes_actual:
+                cur_m.close(); conn_m.close()
+                msg_ya = traducciones.get(
+                    "09_manual_ya_descargado_mes",
+                    "📄 **Ya descargaste el manual este mes.**\n\nEl manual no sufrió cambios desde tu última descarga. Podés consultarlo en este mismo chat o en la carpeta de **Descargas** de tu dispositivo, y volver a descargarlo nuevamente a partir del próximo mes."
+                ).replace('\\n', '\n')
+                await query.message.reply_text(msg_ya, parse_mode="Markdown")
+                return
+            cur_m.close(); conn_m.close()
+        except Exception as e_chk:
+            logger.error(f"Error verificando manualdescargado: {e_chk}")
+
+    if es_manual_prof:
+        pdf_filename = "profesional.pdf"
+        rutas_posibles = [os.path.join("static", "profesional.pdf"), "profesional.pdf"]
+        nombre_descarga = "Manual_Profesional_IA_NutriBot.pdf"
+        txt_caption = "📄 **Manual Operativo Oficial para Profesionales**"
+    else:
+        pdf_filename = f"{data_cb}.pdf"
+        rutas_posibles = [
+            os.path.join("static", pdf_filename),
+            pdf_filename,
+            os.path.join("static", "es.pdf"),
+            "es.pdf",
+            os.path.join("static", "manual.pdf")
+        ]
+        nombre_descarga = f"{data_cb}.pdf"
+        txt_caption = traducciones.get("09_manual_usuario_caption", "📄 **Manual de Usuario**")
     
     ruta_encontrada = next((r for r in rutas_posibles if os.path.exists(r)), None)
         
     try:
         if ruta_encontrada:
-            txt_caption = traducciones.get("09_manual_usuario_caption", "📄 **Manual de Usuario**")
             with open(ruta_encontrada, 'rb') as f_pdf:
                 await context.bot.send_document(
                     chat_id=query.message.chat_id,
                     document=f_pdf,
-                    filename=f"{lang_code}.pdf",
+                    filename=nombre_descarga,
                     caption=txt_caption,
                     parse_mode="Markdown"
                 )
-            try:
-                conn_m2, cur_m2 = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-                cur_m2.execute('UPDATE "Usuarios" SET "manualdescargado" = %s WHERE "User ID" = %s', (mes_actual, uid_str))
-                conn_m2.commit()
-                cur_m2.close(); conn_m2.close()
-            except Exception as e_upd:
-                logger.error(f"Error guardando manualdescargado: {e_upd}")
+            if not es_manual_prof:
+                try:
+                    conn_m2, cur_m2 = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+                    cur_m2.execute('UPDATE "Usuarios" SET "manualdescargado" = %s WHERE "User ID" = %s', (mes_actual, uid_str))
+                    conn_m2.commit()
+                    cur_m2.close(); conn_m2.close()
+                except Exception as e_upd:
+                    logger.error(f"Error guardando manualdescargado: {e_upd}")
         else:
             txt_err = traducciones.get("09_manual_err_no_encontrado", "⚠️ El archivo `{pdf_filename}` no se encuentra en el servidor.").format(pdf_filename=pdf_filename)
             await query.message.reply_text(txt_err, parse_mode="Markdown")
     except Exception as e:
-        logger.error(f"Error enviando el manual de usuario en PDF: {e}")
+        logger.error(f"Error enviando el manual en PDF: {e}")
         txt_envio = traducciones.get("09_manual_err_envio", "❌ Ocurrió un error al intentar enviar el manual.")
         await query.message.reply_text(txt_envio)
-        
 
 
-    
 @requiere_registro
 async def cmd_soporte(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    # Responde directo si viene consulta en /h <pregunta>, o activa modo escucha
+    """
+    Flujo de soporte:
+    - Profesional -> Siempre menú interactivo directo (profesional_ayuda.md) sin IA.
+    - Usuario sin IA -> Menú interactivo directo (manual.md) sin IA.
+    - Usuario con IA -> Soporte directo con IA (texto o audio).
+    """
     user_id = update.effective_user.id
     lang = obtener_idioma_usuario(user_id) or "es"
     traducciones = obtener_traducciones_db(lang) or {}
 
+    # 1. Si es PROFESIONAL: va directo al menú interactivo de profesional_ayuda.md
+    es_prof = await asyncio.to_thread(_es_usuario_profesional, user_id)
+    if es_prof:
+        await mostrar_menu_ayuda_sin_ia(
+            update.message,
+            user_id,
+            aviso_previo="🩺 *Panel de Soporte Profesional (Manual Operativo + Guía del Paciente)*"
+        )
+        return
+
+    # 2. Si es USUARIO SIN IA (o agotó su cupo diario): va directo al menú interactivo de manual.md
     from bot8a import consultar_disponibilidad_ia_texto
     if not await asyncio.to_thread(consultar_disponibilidad_ia_texto, user_id):
         aviso = traducciones.get(
             "09_ayuda_menu_sin_ia_aviso",
-            "ℹ️ *Alcanzaste tu límite diario de consultas con IA (o tu plan es manual).* Podés navegar toda la guía desde este menú sin costo:"
+            "ℹ️ *Tu plan actual es Manual (o alcanzaste tu límite diario de IA).* Podés navegar toda la guía desde este menú sin costo:"
         ).replace("\\n", "\n")
         await mostrar_menu_ayuda_sin_ia(update.message, user_id, aviso_previo=aviso)
         return
 
+    # 3. Si es USUARIO CON IA: soporte directo con IA (pregunta directa o modo escucha)
     consulta_directa = " ".join(context.args).strip() if context.args else ""
     if consulta_directa:
         from bot8a import verificar_limite_diario_ia
