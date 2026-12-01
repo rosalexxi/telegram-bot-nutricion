@@ -61,6 +61,7 @@ from ayuda import (
     cmd_soporte,
     procesar_audio_ayuda,
     callback_descargar_manual_usuario,
+    callback_menu_ayuda_sin_ia,
     solicitar_ai_rest
 )
 
@@ -1481,17 +1482,82 @@ async def _sub_manejar_edicion_perfil_inputs(update, context, raw_text, chat_id)
 
     elif context.user_data.get('awaiting_edit_perfil_prof'):
         context.user_data['awaiting_edit_perfil_prof'] = False
-        nuevo_val = str(raw_text).strip()
-        if not nuevo_val:
-            msg_err = traducciones.get("07_bot_valor_invalido", "❌ Valor inválido.")
+        nuevo_val = str(raw_text).strip().split('.')[0]
+        if not nuevo_val or not nuevo_val.isdigit():
+            msg_err = traducciones.get("07_bot_valor_invalido", "❌ Valor inválido. Ingresá solo el número de ID.")
             await update.message.reply_text(msg_err)
             return
 
         try:
-            await asyncio.to_thread(_core_guardar_usuario_db, user_id, {"profesional": nuevo_val})
-            tpl_ok = traducciones.get("07_bot_profesional_actualizado", "✅ Profesional actualizado a `{nuevo_val}`.")
-            msg_ok = fmt_seguro(tpl_ok, nuevo_val=nuevo_val)
-            await update.message.reply_text(msg_ok, parse_mode="Markdown")
+            if nuevo_val == "123456789":
+                perfil_prev = await asyncio.to_thread(obtener_datos_completos_usuario, user_id, mes_target=mes_actual) or {}
+                prof_anterior = str(perfil_prev.get('profesional', '')).split('.')[0].strip()
+                nombre_pac = perfil_prev.get('Nombre', f'Usuario {user_id}')
+
+                await asyncio.to_thread(_core_guardar_usuario_db, user_id, {"profesional": "123456789", "profesional_pendiente": None})
+                def _borrar_vc_mes(uid_s, mes_s):
+                    c_vc, k_vc = _asegurar_tabla_y_conectar("Valores_Clinicos_Profesional", tipo_tabla="valores_clinicos")
+                    try:
+                        k_vc.execute('DELETE FROM "Valores_Clinicos_Profesional" WHERE "user_id" = %s AND "mes" = %s', (str(uid_s), str(mes_s)))
+                        c_vc.commit()
+                    finally:
+                        k_vc.close(); c_vc.close()
+                try:
+                    await asyncio.to_thread(_borrar_vc_mes, str(user_id).split('.')[0].strip(), mes_actual)
+                except Exception as e_vc:
+                    logger.error(f"Error limpiando valores clínicos al pasar a autónomo ({user_id}): {e_vc}")
+
+                if prof_anterior and prof_anterior.isdigit() and prof_anterior != "123456789":
+                    try:
+                        await context.bot.send_message(
+                            chat_id=int(prof_anterior),
+                            text=(
+                                f"ℹ️ **Aviso de Desvinculación**\n\n"
+                                f"El paciente **{nombre_pac}** (ID: `{user_id}`) ha decidido desvincularse de tu seguimiento "
+                                f"y pasó a operar de forma autónoma."
+                            ),
+                            parse_mode="Markdown"
+                        )
+                    except Exception as e_av:
+                        logger.error(f"No se pudo avisar desvinculación al profesional {prof_anterior}: {e_av}")
+
+                tpl_ok = traducciones.get("07_bot_profesional_actualizado", "✅ Profesional actualizado a `{nuevo_val}` (modo autónomo).")
+                await update.message.reply_text(fmt_seguro(tpl_ok, nuevo_val=nuevo_val), parse_mode="Markdown")
+                return
+
+            es_valido = await asyncio.to_thread(_verificar_profesional_valido, nuevo_val)
+            if not es_valido:
+                txt_err_prof = traducciones.get("09_ing_err_prof_invalido", "⚠️ **ID de profesional no válido**\n\nEl número ingresado no figura en la lista de profesionales autorizados.").replace('\\n', '\n')
+                await update.message.reply_text(txt_err_prof, parse_mode="Markdown")
+                return
+
+            await asyncio.to_thread(_core_guardar_usuario_db, user_id, {"profesional_pendiente": nuevo_val})
+            perfil_u = await asyncio.to_thread(obtener_datos_completos_usuario, user_id, mes_target=mes_actual) or {}
+            nombre_u = perfil_u.get('Nombre', f'Usuario {user_id}')
+            peso_u = parse_raw_val(perfil_u.get('PESO', perfil_u.get('Peso', 0)))
+            altura_u = parse_raw_val(perfil_u.get('ALTURA', perfil_u.get('Altura', 0)))
+
+            btn_med_aceptar = traducciones.get("09_ing_btn_medico_aceptar", "✅ Aceptar Paciente")
+            btn_med_rechazar = traducciones.get("09_ing_btn_medico_rechazar", "❌ Rechazar")
+            keyboard_medico = InlineKeyboardMarkup([
+                [InlineKeyboardButton(btn_med_aceptar, callback_data=f"medico_aceptar_{user_id}")],
+                [InlineKeyboardButton(btn_med_rechazar, callback_data=f"medico_rechazar_{user_id}")]
+            ])
+            msg_solicitud_tpl = traducciones.get(
+                "09_ing_msg_solicitud_medico",
+                "🩺 **Nueva Solicitud de Seguimiento Clínico**\n\nEl usuario **{nombre}** (ID: `{user_id}`) ha solicitado que usted sea su profesional a cargo y supervise su plan nutricional.\n\n• ⚖️ Peso Actual: `{peso} kg`\n• 📏 Altura: `{altura} cm`\n\n¿Desea aceptar la supervisión de este paciente?"
+            )
+            msg_solicitud = msg_solicitud_tpl.format(
+                nombre=nombre_u, user_id=user_id, peso=f"{peso_u:.1f}", altura=f"{altura_u:.0f}"
+            ).replace('\\n', '\n')
+
+            await context.bot.send_message(
+                chat_id=int(nuevo_val), text=msg_solicitud, reply_markup=keyboard_medico, parse_mode="Markdown"
+            )
+            await update.message.reply_text(
+                f"🩺 **Solicitud enviada al profesional (`{nuevo_val}`).**\n\nTe avisaremos en cuanto acepte tu vinculación.",
+                parse_mode="Markdown"
+            )
         except Exception as e:
             logger.error(f"Error guardando profesional para {user_id}: {e}")
             await update.message.reply_text(traducciones.get("06_bot_err_act_prof", "❌ Error al actualizar el profesional: {e}").format(e=e))
@@ -4075,6 +4141,15 @@ async def ing_recibir_cumple(update: Update, context: ContextTypes.DEFAULT_TYPE)
     context.user_data['ing_cumple'] = cumple_str
     edad_calculada = calcular_edad_desde_cumple(cumple_str) if 'calcular_edad_desde_cumple' in globals() else 30
 
+    if edad_calculada < 16:
+        txt_menor = traducciones.get(
+            "09_ing_err_edad_minima",
+            "⚠️ **Edad mínima requerida: 16 años.**\n\nPor criterios de salud y crecimiento, IA NutriBot está habilitado únicamente a partir de los 16 años. El proceso de alta ha sido cancelado."
+        ).replace("\\n", "\n")
+        await update.message.reply_text(txt_menor, parse_mode="Markdown")
+        context.user_data.clear()
+        return ConversationHandler.END
+
     if edad_calculada < 18:
         context.user_data['ing_cintura'] = 0.0
         context.user_data['ing_cuello'] = 0.0
@@ -5247,7 +5322,8 @@ def main():
         
         # Enrutadores para el módulo profesional (listados, informes y edición por botones)
         app_bot.add_handler(CallbackQueryHandler(callback_enviar_informe_paciente, pattern="^enviar_inf_"))
-        app_bot.add_handler(CallbackQueryHandler(callback_descargar_manual_usuario, pattern="^descargar_manual_user_"))        
+        app_bot.add_handler(CallbackQueryHandler(callback_descargar_manual_usuario, pattern="^descargar_manual_user_"))
+        app_bot.add_handler(CallbackQueryHandler(callback_menu_ayuda_sin_ia, pattern="^ayuda_(sec_|sub_|inicio|cerrar)"))        
 
         app_bot.add_handler(CallbackQueryHandler(mostrar_resumen_actividad_mes, pattern="^(act_res_|act_iniciar_manual|act_menu_principal|act_manual_cancelar|descargar_pdf_act_)"))
 

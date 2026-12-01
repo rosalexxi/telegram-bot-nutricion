@@ -216,39 +216,6 @@ HTML_CALCULADORA_RECETAS = """
             background: #f8fafc; color: var(--text-main); font-weight: 600; cursor: pointer; transition: all 0.2s;
         }
         .modo-btn.active-modo { background: var(--primary); color: white; border-color: var(--primary); }
-        body.calc-fullscreen header,
-        body.calc-fullscreen footer {
-            display: none !important;
-        }
-        body.calc-fullscreen .content-wrapper {
-            margin: 8px auto;
-            padding: 10px;
-            width: 98%;
-            max-width: 1100px;
-            border-radius: 12px;
-        }
-        body.calc-fullscreen .content-box.calculator-section {
-            padding: 14px 16px;
-            margin-bottom: 0;
-        }
-        body.calc-fullscreen .calculator-section .page-title,
-        body.calc-fullscreen .calculator-section .page-subtitle {
-            display: none;
-        }
-        .calc-codigo-wrap {
-            display: flex;
-            align-items: flex-end;
-            gap: 10px;
-        }
-        .calc-logo-inline {
-            width: 44px;
-            height: 44px;
-            border-radius: 50%;
-            object-fit: contain;
-            flex-shrink: 0;
-            cursor: pointer;
-            margin-bottom: 2px;
-        }
         @media (max-width: 768px) and (orientation: portrait) {
             .aviso-horizontal { display: block; }
         }
@@ -732,7 +699,7 @@ HTML_CALCULADORA_RECETAS = """
     
     window.addEventListener('DOMContentLoaded', () => {
         inicializarIdiomaWeb();
-        registrarEstadisticaWeb();
+        // registrarEstadisticaWeb();
         inicializarModoCalculadora();
         if (window.location.hash === '#calculadora') {
             showSection('calculadora');
@@ -776,7 +743,6 @@ HTML_CALCULADORA_RECETAS = """
     }
 
     function showSection(sectionId) {
-        document.body.classList.toggle('calc-fullscreen', sectionId === 'calculadora');
         document.querySelectorAll('.section-content').forEach(el => el.classList.remove('active'));
         document.querySelectorAll('.nav-row-2 a').forEach(el => el.classList.remove('active'));
         

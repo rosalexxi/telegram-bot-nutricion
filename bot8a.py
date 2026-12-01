@@ -305,6 +305,27 @@ def _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="comida"):
                     UNIQUE ("user_id", "fecha")
                 );
             """)
+        elif tipo_tabla == "valores_clinicos":
+            cur.execute(f"""
+                CREATE TABLE IF NOT EXISTS "{tabla_real}" (
+                    id SERIAL PRIMARY KEY,
+                    "user_id" TEXT,
+                    "prof_id" TEXT,
+                    "mes" TEXT,
+                    "tmb" DOUBLE PRECISION,
+                    "get" DOUBLE PRECISION,
+                    "peso_etapa" DOUBLE PRECISION,
+                    "calorias_min" DOUBLE PRECISION,
+                    "calorias_max" DOUBLE PRECISION,
+                    "proteinas_min" DOUBLE PRECISION,
+                    "proteinas_max" DOUBLE PRECISION,
+                    "hidratos_min" DOUBLE PRECISION,
+                    "hidratos_max" DOUBLE PRECISION,
+                    "grasas_min" DOUBLE PRECISION,
+                    "grasas_max" DOUBLE PRECISION,
+                    "fibras_min" DOUBLE PRECISION
+                );
+            """)
         conn.commit()
 
     _TABLAS_VERIFICADAS.add(clave_cache)
@@ -315,63 +336,9 @@ def _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="comida"):
 
 
 def registrar_evento_web_db(pais: str, ciudad: str, es_click_telegram: bool = False):
-    """
-    Crea la tabla 'Visitas_Web' si no existe y acumula por (Pais, Ciudad):
-    - Si es_click_telegram=False: suma +1 en 'Visitas'.
-    - Si es_click_telegram=True: suma +1 en 'Clicks_Telegram'.
-    """
-    pais_limpio = str(pais or "Desconocido").strip().title()
-    ciudad_limpia = str(ciudad or "Desconocida").strip().title()
-    ahora_str = obtener_ahora_arg().strftime("%Y-%m-%d %H:%M:%S")
+    return
 
-    conn = None
-    cur = None
-    try:
-        conn = _obtener_conexion_db()
-        cur = conn.cursor()
-        cur.execute("""
-            CREATE TABLE IF NOT EXISTS "Visitas_Web" (
-                id SERIAL PRIMARY KEY,
-                "Pais" TEXT,
-                "Ciudad" TEXT,
-                "Visitas" INTEGER DEFAULT 0,
-                "Clicks_Telegram" INTEGER DEFAULT 0,
-                "Ultima_Visita" TEXT,
-                UNIQUE ("Pais", "Ciudad")
-            );
-        """)
 
-        if es_click_telegram:
-            cur.execute("""
-                INSERT INTO "Visitas_Web" ("Pais", "Ciudad", "Visitas", "Clicks_Telegram", "Ultima_Visita")
-                VALUES (%s, %s, 1, 1, %s)
-                ON CONFLICT ("Pais", "Ciudad") DO UPDATE SET
-                    "Clicks_Telegram" = "Visitas_Web"."Clicks_Telegram" + 1,
-                    "Ultima_Visita" = EXCLUDED."Ultima_Visita";
-            """, (pais_limpio, ciudad_limpia, ahora_str))
-        else:
-            cur.execute("""
-                INSERT INTO "Visitas_Web" ("Pais", "Ciudad", "Visitas", "Clicks_Telegram", "Ultima_Visita")
-                VALUES (%s, %s, 1, 0, %s)
-                ON CONFLICT ("Pais", "Ciudad") DO UPDATE SET
-                    "Visitas" = "Visitas_Web"."Visitas" + 1,
-                    "Ultima_Visita" = EXCLUDED."Ultima_Visita";
-            """, (pais_limpio, ciudad_limpia, ahora_str))
-
-        conn.commit()
-    except Exception as e:
-        if conn:
-            conn.rollback()
-        logger.error(f"Error registrando estadística en Visitas_Web ({pais_limpio} - {ciudad_limpia}): {e}")
-    finally:
-        if cur:
-            try: cur.close()
-            except: pass
-        if conn:
-            try: conn.close()
-            except: pass
-
-    
 #              INICIO                              FUNCIONES USUARIOS                       
 # =============================================================================================================================================
 
@@ -631,7 +598,7 @@ def _core_guardar_usuario_db(user_id, campos_a_actualizar: dict):
 def obtener_valores_clinicos_profesional(user_id, mes_str):
     """Consulta la tabla Valores_Clinicos_Profesional en Supabase para un usuario y mes específico."""
     try:
-        conn, cur = _asegurar_tabla_y_conectar("Valores_Clinicos_Profesional", tipo_tabla="comidas_precargadas")
+        conn, cur = _asegurar_tabla_y_conectar("Valores_Clinicos_Profesional", tipo_tabla="valores_clinicos")
         query = """
             SELECT tmb, get, peso_etapa, calorias_min, calorias_max, 
                    proteinas_min, proteinas_max, hidratos_min, hidratos_max, 

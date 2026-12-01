@@ -48,6 +48,175 @@ def leer_manual_md(es_profesional: bool = False):
     return "El manual no se encuentra disponible en este momento."
 
 
+def _es_usuario_profesional(user_id) -> bool:
+    if not user_id:
+        return False
+    uid_str = str(user_id).split('.')[0].strip()
+    conn_p, cur_p = None, None
+    try:
+        conn_p, cur_p = _asegurar_tabla_y_conectar("Profesionales", tipo_tabla="profesionales")
+        cur_p.execute('SELECT "User ID" FROM "Profesionales"')
+        for fila in cur_p.fetchall():
+            if str(fila[0] or "").split('.')[0].strip() == uid_str:
+                return True
+    except Exception as e:
+        logger.error(f"Error verificando profesional en menu ayuda: {e}")
+    finally:
+        if cur_p:
+            try: cur_p.close()
+            except Exception: pass
+        if conn_p:
+            try: conn_p.close()
+            except Exception: pass
+    return False
+
+
+def _parsear_secciones_manual(es_profesional: bool = False) -> list[dict]:
+    texto = leer_manual_md(es_profesional=es_profesional)
+    secciones = []
+    sec_actual = None
+    sub_actual = None
+
+    for linea in texto.splitlines():
+        l_strip = linea.strip()
+        if l_strip == "---":
+            continue
+
+        if l_strip.startswith("# ") and not l_strip.startswith("## "):
+            titulo = l_strip[2:].strip()
+            if "BIENVENIDO A IA NUTRIBOT" in titulo.upper():
+                sec_actual = {"titulo": "🌟 Ventajas y Funcionamiento General", "intro": [], "subs": []}
+                secciones.append(sec_actual)
+                sub_actual = None
+                continue
+            sec_actual = {"titulo": titulo, "intro": [], "subs": []}
+            secciones.append(sec_actual)
+            sub_actual = None
+
+        elif l_strip.startswith("## ") or l_strip.startswith("### "):
+            titulo_sub = re.sub(r'^#{2,3}\s+', '', l_strip).strip()
+            if sec_actual is None:
+                sec_actual = {"titulo": "🩺 Guía Clínica", "intro": [], "subs": []}
+                secciones.append(sec_actual)
+            sub_actual = {"titulo": titulo_sub, "lineas": []}
+            sec_actual["subs"].append(sub_actual)
+
+        else:
+            if sub_actual is not None:
+                sub_actual["lineas"].append(linea)
+            elif sec_actual is not None:
+                sec_actual["intro"].append(linea)
+
+    return [s for s in secciones if s["intro"] or s["subs"]]
+
+
+def _limpiar_texto_telegram(texto: str, max_len: int = 3800) -> str:
+    out = re.sub(r'^#{1,4}\s+(.+)$', r'*\1*', texto, flags=re.MULTILINE)
+    out = out.replace("**", "*")
+    out = re.sub(r'\n{3,}', '\n\n', out).strip()
+    if len(out) > max_len:
+        out = out[:max_len].rsplit('\n', 1)[0] + "\n\n_... (continúa en el manual PDF de /ayuda)_"
+    return out
+
+
+async def mostrar_menu_ayuda_sin_ia(target_msg_or_query, user_id, aviso_previo: str = ""):
+    es_prof = await asyncio.to_thread(_es_usuario_profesional, user_id)
+    secciones = _parsear_secciones_manual(es_profesional=es_prof)
+
+    keyboard = []
+    for idx, sec in enumerate(secciones):
+        btn_txt = sec["titulo"][:42]
+        keyboard.append([InlineKeyboardButton(btn_txt, callback_data=f"ayuda_sec_{idx}")])
+    keyboard.append([InlineKeyboardButton("❌ Cerrar", callback_data="ayuda_cerrar")])
+
+    encabezado = (
+        f"{aviso_previo}\n\n" if aviso_previo else ""
+    ) + "📚 *Centro de Ayuda Interactivo (Sin IA)*\nSeleccioná el tema que querés consultar:"
+
+    markup = InlineKeyboardMarkup(keyboard)
+    if hasattr(target_msg_or_query, "edit_message_text"):
+        await target_msg_or_query.edit_message_text(encabezado, reply_markup=markup, parse_mode="Markdown")
+    else:
+        await target_msg_or_query.reply_text(encabezado, reply_markup=markup, parse_mode="Markdown")
+
+
+async def callback_menu_ayuda_sin_ia(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    data = query.data
+    user_id = query.from_user.id
+
+    if data == "ayuda_cerrar":
+        await query.edit_message_text("✅ Consulta de ayuda finalizada.")
+        return
+
+    if data == "ayuda_inicio":
+        await mostrar_menu_ayuda_sin_ia(query, user_id)
+        return
+
+    es_prof = await asyncio.to_thread(_es_usuario_profesional, user_id)
+    secciones = _parsear_secciones_manual(es_profesional=es_prof)
+
+    if data.startswith("ayuda_sec_"):
+        idx = int(data.replace("ayuda_sec_", ""))
+        if not (0 <= idx < len(secciones)):
+            await mostrar_menu_ayuda_sin_ia(query, user_id)
+            return
+
+        sec = secciones[idx]
+        if sec["subs"]:
+            keyboard = [
+                [InlineKeyboardButton(sub["titulo"][:42], callback_data=f"ayuda_sub_{idx}_{s_idx}")]
+                for s_idx, sub in enumerate(sec["subs"])
+            ]
+            keyboard.append([
+                InlineKeyboardButton("🔙 Temas", callback_data="ayuda_inicio"),
+                InlineKeyboardButton("❌ Cerrar", callback_data="ayuda_cerrar")
+            ])
+            intro_txt = "\n".join(sec["intro"]).strip()
+            cuerpo = f"*{sec['titulo']}*\n\n"
+            if intro_txt:
+                cuerpo += _limpiar_texto_telegram(intro_txt, 1500) + "\n\n"
+            cuerpo += "Elegí una subsección:"
+            try:
+                await query.edit_message_text(cuerpo, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+            except Exception:
+                await query.edit_message_text(cuerpo.replace("*", ""), reply_markup=InlineKeyboardMarkup(keyboard))
+        else:
+            contenido = f"*{sec['titulo']}*\n\n" + _limpiar_texto_telegram("\n".join(sec["intro"]))
+            keyboard = [[
+                InlineKeyboardButton("🔙 Temas", callback_data="ayuda_inicio"),
+                InlineKeyboardButton("❌ Cerrar", callback_data="ayuda_cerrar")
+            ]]
+            try:
+                await query.edit_message_text(contenido, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+            except Exception:
+                await query.edit_message_text(contenido.replace("*", ""), reply_markup=InlineKeyboardMarkup(keyboard))
+        return
+
+    if data.startswith("ayuda_sub_"):
+        partes = data.replace("ayuda_sub_", "").split("_")
+        idx, s_idx = int(partes[0]), int(partes[1])
+        if not (0 <= idx < len(secciones)) or not (0 <= s_idx < len(secciones[idx]["subs"])):
+            await mostrar_menu_ayuda_sin_ia(query, user_id)
+            return
+
+        sec = secciones[idx]
+        sub = sec["subs"][s_idx]
+        contenido = f"*{sub['titulo']}*\n\n" + _limpiar_texto_telegram("\n".join(sub["lineas"]))
+        keyboard = [
+            [InlineKeyboardButton(f"🔙 {sec['titulo'][:30]}", callback_data=f"ayuda_sec_{idx}")],
+            [
+                InlineKeyboardButton("🏠 Todos los temas", callback_data="ayuda_inicio"),
+                InlineKeyboardButton("❌ Cerrar", callback_data="ayuda_cerrar")
+            ]
+        ]
+        try:
+            await query.edit_message_text(contenido, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode="Markdown")
+        except Exception:
+            await query.edit_message_text(contenido.replace("*", ""), reply_markup=InlineKeyboardMarkup(keyboard))
+
+
 def generar_audio_memoria(texto: str, lang: str = 'es'):
     """
     Toma el texto limpio, lo convierte a voz usando gTTS y lo devuelve como un buffer de bytes.
@@ -70,10 +239,12 @@ def generar_audio_memoria(texto: str, lang: str = 'es'):
     tts.write_to_fp(mp3_buf)
     mp3_bytes = mp3_buf.getvalue()
 
-    if shutil.which("ffmpeg"):
+    import imageio_ffmpeg
+    ffmpeg_bin = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+    if ffmpeg_bin:
         try:
             proc = subprocess.run(
-                ["ffmpeg", "-y", "-i", "pipe:0", "-filter:a", "atempo=0.88", "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"],
+                [ffmpeg_bin, "-y", "-i", "pipe:0", "-filter:a", "atempo=0.70", "-c:a", "libopus", "-b:a", "32k", "-f", "ogg", "pipe:1"],
                 input=mp3_bytes, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20
             )
             if proc.returncode == 0 and proc.stdout:
@@ -525,6 +696,15 @@ async def cmd_soporte(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     lang = obtener_idioma_usuario(user_id) or "es"
     traducciones = obtener_traducciones_db(lang) or {}
+
+    from bot8a import consultar_disponibilidad_ia_texto
+    if not await asyncio.to_thread(consultar_disponibilidad_ia_texto, user_id):
+        aviso = traducciones.get(
+            "09_ayuda_menu_sin_ia_aviso",
+            "ℹ️ *Alcanzaste tu límite diario de consultas con IA (o tu plan es manual).* Podés navegar toda la guía desde este menú sin costo:"
+        ).replace("\\n", "\n")
+        await mostrar_menu_ayuda_sin_ia(update.message, user_id, aviso_previo=aviso)
+        return
 
     consulta_directa = " ".join(context.args).strip() if context.args else ""
     if consulta_directa:
