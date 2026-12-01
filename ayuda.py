@@ -333,19 +333,24 @@ def obtener_contexto_para_ia(user_id):
             contexto["fecha_alta"] = str(fila[3] or "").strip()
             contexto["vencimiento_suscripcion"] = str(fila[4] or "Gratuito").strip()
             
-            plan_db = str(fila[5]).strip().lower() if fila[5] else "basico"
-            if any(k in plan_db for k in ["premium", "6_mes", "6 mes", "anual", "12"]):
-                contexto["plan_activo"] = "premium"
-                contexto["limite_fotos"], contexto["limite_textos"] = 40, 80
-            elif any(k in plan_db for k in ["intermedio", "3_mes", "3 mes", "trimestral"]):
-                contexto["plan_activo"] = "intermedio"
-                contexto["limite_fotos"], contexto["limite_textos"] = 20, 40
-            elif "free" in plan_db:
-                contexto["plan_activo"] = "free"
+            plan_db = str(fila[5]).strip().lower() if fila[5] else "basico_1m"
+            contexto["plan_activo"] = plan_db
+            if plan_db == "sinia_6m" or any(k in plan_db for k in ["sinia", "sin_ia", "manual", "free"]):
                 contexto["limite_fotos"], contexto["limite_textos"] = 0, 0
             else:
-                contexto["plan_activo"] = "basico"
-                contexto["limite_fotos"], contexto["limite_textos"] = 10, 20
+                try:
+                    cur.execute('SELECT "fotos_diarias", "textos_diarios" FROM "Planes" WHERE LOWER("plan_id") = %s LIMIT 1', (plan_db,))
+                    fila_lim = cur.fetchone()
+                    if fila_lim and fila_lim[0] is not None and fila_lim[1] is not None:
+                        contexto["limite_fotos"], contexto["limite_textos"] = int(fila_lim[0]), int(fila_lim[1])
+                    elif "premium" in plan_db:
+                        contexto["limite_fotos"], contexto["limite_textos"] = 40, 80
+                    elif "intermedio" in plan_db:
+                        contexto["limite_fotos"], contexto["limite_textos"] = 20, 40
+                    else:
+                        contexto["limite_fotos"], contexto["limite_textos"] = 10, 20
+                except Exception:
+                    contexto["limite_fotos"], contexto["limite_textos"] = 10, 20
         cur.close()
         conn.close()
     except Exception as e:

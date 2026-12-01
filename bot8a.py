@@ -1156,43 +1156,47 @@ def obtener_datos_rescate_basico(dia_actual: int, user_id=None, traducciones=Non
     def _tr(clave, default):
         return traducciones.get(clave, default).replace("\\n", "\n")
 
-    if dia_actual <= 10:
+    # Ciclo operativo del 10 al 10:
+    # - Días 10 a 19: inicio de ciclo -> 149 ⭐ hasta el 10 del mes siguiente
+    # - Días 20 a 29: mitad de ciclo -> 99 ⭐ prorrateado hasta el 10 del mes siguiente
+    # - Días 30 a 9: cierre de ciclo -> 149 ⭐ ciclo siguiente adelantado + días hasta este 10 bonificados
+    if 10 <= dia_actual <= 19:
         return {
             "estrellas": 149,
             "bonificado": False,
-            "item_desc": _tr("04_rescate_t1_item_desc", "Plan Básico (mes en curso)"),
+            "item_desc": _tr("04_rescate_t1_item_desc", "Plan Básico (ciclo hasta el día 10)"),
             "inv_titulo": _tr("04_rescate_t1_inv_titulo", "Activación Plan Básico"),
-            "inv_desc": _tr("04_rescate_t1_inv_desc", "Abono mensual de 149 Estrellas para habilitar el uso completo con IA y fotos hasta fin de mes."),
+            "inv_desc": _tr("04_rescate_t1_inv_desc", "Abono mensual de 149 Estrellas para habilitar el uso completo con IA y fotos hasta el día 10 del próximo mes."),
             "msg_cartel": _tr(
                 "04_rescate_t1_msg_cartel",
                 "⭐ **Reactivación de Plan Básico (149 ⭐)**\n\n"
-                "Te enviamos la factura por **149 Estrellas** para reactivar tu Plan Básico y volver a usar el bot normalmente."
+                "Te enviamos la factura por **149 Estrellas** para reactivar tu Plan Básico hasta el **día 10** del próximo mes."
             ),
         }
-    elif dia_actual <= 20:
+    elif 20 <= dia_actual <= 29:
         return {
             "estrellas": 99,
             "bonificado": False,
-            "item_desc": _tr("04_rescate_t2_item_desc", "Plan Básico prorrateado (hasta fin de mes)"),
+            "item_desc": _tr("04_rescate_t2_item_desc", "Plan Básico prorrateado (hasta el día 10)"),
             "inv_titulo": _tr("04_rescate_t2_inv_titulo", "Activación Plan Básico (Prorrateo)"),
-            "inv_desc": _tr("04_rescate_t2_inv_desc", "Abono prorrateado de 99 Estrellas para habilitar el uso con IA y fotos hasta fin de mes."),
+            "inv_desc": _tr("04_rescate_t2_inv_desc", "Abono prorrateado de 99 Estrellas para habilitar el uso con IA y fotos hasta el próximo día 10."),
             "msg_cartel": _tr(
                 "04_rescate_t2_msg_cartel",
                 "⭐ **Reactivación de Plan Básico (99 ⭐)**\n\n"
-                "Te enviamos la factura prorrateada por **99 Estrellas** para reactivar tu Plan Básico hasta fin de mes."
+                "Te enviamos la factura prorrateada por **99 Estrellas** para reactivar tu Plan Básico hasta el próximo **día 10**."
             ),
         }
     else:
         return {
             "estrellas": 149,
             "bonificado": True,
-            "item_desc": _tr("04_rescate_t3_item_desc", "Plan Básico mes siguiente (+ días restantes bonificados)"),
+            "item_desc": _tr("04_rescate_t3_item_desc", "Plan Básico mes siguiente (+ días hasta el 10 bonificados)"),
             "inv_titulo": _tr("04_rescate_t3_inv_titulo", "Plan Básico Anticipado (+ Días Bonificados)"),
-            "inv_desc": _tr("04_rescate_t3_inv_desc", "Abonando hoy el mes siguiente (149 Estrellas), te bonificamos gratis los días que quedan hasta fin de mes."),
+            "inv_desc": _tr("04_rescate_t3_inv_desc", "Abonando hoy el mes siguiente (149 Estrellas), te bonificamos gratis los días que faltan hasta este día 10 y quedás cubierto hasta el 10 del mes siguiente."),
             "msg_cartel": _tr(
                 "04_rescate_t3_msg_cartel",
                 "🎁 **¡Activación con días bonificados! (149 ⭐)**\n\n"
-                "Si abonás hoy el mes siguiente por adelantado (**149 Estrellas**), reactivás tu Plan Básico ahora mismo y **te bonificamos gratis los días que quedan hasta fin de mes**."
+                "Si abonás hoy el mes siguiente por adelantado (**149 Estrellas**), reactivás tu Plan Básico ahora mismo, **te bonificamos gratis los días que faltan hasta este día 10** y quedás cubierto hasta el **día 10 del mes siguiente**."
             ),
         }
 

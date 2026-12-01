@@ -2223,6 +2223,22 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         descripcion = traducciones.get(str(plan_id).strip(), descripcion_db)
 
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+        cur.execute('SELECT "Estado" FROM "Usuarios" WHERE "User ID" = %s', (user_id,))
+        row_est = cur.fetchone()
+        est_actual = str(row_est[0] if row_est and row_est[0] is not None else "0").strip().lower()
+
+        if est_actual == "0" and plan_id == "basico_1m":
+            cur.execute('UPDATE "Usuarios" SET "plan_preferido" = NULL WHERE "User ID" = %s', (user_id,))
+            conn.commit()
+            cur.close()
+            conn.close()
+            msg_ya_basico = traducciones.get(
+                "10_pagar_ya_basico_gratis",
+                "ℹ️ **Ya tenés activo el Plan Básico sin cargo.**\n\nMientras cumplas con los 12 días por quincena no se te emitirá factura. Si deseás más capacidad o pasar al plan manual sin IA, seleccioná cualquiera de los otros planes."
+            ).replace('\\n', '\n')
+            await query.edit_message_text(msg_ya_basico, parse_mode="Markdown")
+            return
+
         cur.execute('UPDATE "Usuarios" SET "plan_preferido" = %s WHERE "User ID" = %s', (plan_id, user_id))
         conn.commit()
         cur.close()
@@ -2317,16 +2333,21 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
 
-        # Lógica del pago de rescate (3 tramos fijos Plan Básico)
+        def _proximo_dia_10(base_date, meses=1):
+            # Si hoy es día 1..9, el cierre del ciclo actual es el 10 de este mismo mes; si es >= 10, es el 10 del mes siguiente
+            if base_date.day < 10:
+                ancla = base_date.replace(day=10)
+            else:
+                ancla = (base_date + relativedelta(months=1)).replace(day=10)
+            return ancla + relativedelta(months=max(0, meses - 1))
+
+        # Lógica del pago de rescate (3 tramos fijos Plan Básico alineados al día 10)
         if payload.startswith("rescate_mensual_"):
             hoy = obtener_ahora_arg().date()
-            if payload.startswith("rescate_mensual_bonif_") or hoy.day >= 21:
-                mes_sig = hoy + relativedelta(months=1)
-                ultimo_dia_sig = calendar.monthrange(mes_sig.year, mes_sig.month)[1]
-                nuevo_vencimiento = mes_sig.replace(day=ultimo_dia_sig).strftime("%Y-%m-%d")
+            if payload.startswith("rescate_mensual_bonif_") or hoy.day >= 30 or hoy.day <= 9:
+                nuevo_vencimiento = _proximo_dia_10(hoy, meses=2).strftime("%Y-%m-%d")
             else:
-                ultimo_dia_mes = calendar.monthrange(hoy.year, hoy.month)[1]
-                nuevo_vencimiento = hoy.replace(day=ultimo_dia_mes).strftime("%Y-%m-%d")
+                nuevo_vencimiento = _proximo_dia_10(hoy, meses=1).strftime("%Y-%m-%d")
 
             cur.execute(
                 'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_activo" = %s, "Estado" = %s WHERE "User ID" = %s',
@@ -2362,12 +2383,11 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
 
             return
 
-        # Lógica de ampliación prorrateada por exceso de cuota (activa hasta fin de mes)
+        # Lógica de ampliación prorrateada por exceso de cuota (activa hasta el próximo día 10)
         if payload.startswith("prorrateo_"):
             plan_id = payload.replace("prorrateo_", "").rsplit("_", 1)[0]
-            hoy = datetime.now().date()
-            ultimo_dia_mes = calendar.monthrange(hoy.year, hoy.month)[1]
-            nuevo_vencimiento = hoy.replace(day=ultimo_dia_mes).strftime("%Y-%m-%d")
+            hoy = obtener_ahora_arg().date()
+            nuevo_vencimiento = _proximo_dia_10(hoy, meses=1).strftime("%Y-%m-%d")
 
             cur.execute(
                 'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_activo" = %s, "Estado" = %s WHERE "User ID" = %s',
@@ -2379,27 +2399,23 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
 
             msg_prorrateo = traducciones.get(
                 "06_pago_exito_prorrateo",
-                "⭐ **¡Plan ampliado con éxito!**\n\nYa tenés activas las cuotas del plan **{plan_id}** hasta el **{nuevo_vencimiento}**. El día 1 del próximo mes se renovará automáticamente."
+                "⭐ **¡Plan ampliado con éxito!**\n\nYa tenés activas las cuotas del plan **{plan_id}** hasta el **{nuevo_vencimiento}**. El día 5 se emitirá la próxima renovación con vencimiento el día 10."
             ).format(plan_id=plan_id, nuevo_vencimiento=nuevo_vencimiento).replace('\\n', '\n')
             await update.message.reply_text(msg_prorrateo, parse_mode="Markdown")
             return
 
-        # Lógica de Planes regulares
+        # Lógica de Planes regulares (vencimiento siempre el día 10 según cantidad de meses)
         plan_id = payload.replace("pago_", "").rsplit("_", 1)[0]
 
         conn_p, cur_p = _asegurar_tabla_y_conectar("Planes", tipo_tabla="planes")
-        # ¡CAMBIO CLAVE! Ahora leemos "meses" en lugar de "dias"
         cur_p.execute('SELECT "meses" FROM "Planes" WHERE "plan_id" = %s', (plan_id,))
         resultado_plan = cur_p.fetchone()
         cur_p.close()
         conn_p.close()
 
-        # Si por algún motivo no encuentra el plan, asumimos 1 mes por defecto
         meses_a_sumar = int(resultado_plan[0]) if resultado_plan else 1
-        hoy = datetime.now().date()
-        
-        # ¡LA MAGIA DE RELATIVEDELTA! Suma meses reales, cayendo en el día exacto de vencimiento
-        nuevo_vencimiento = (hoy + relativedelta(months=meses_a_sumar)).strftime("%Y-%m-%d")
+        hoy = obtener_ahora_arg().date()
+        nuevo_vencimiento = _proximo_dia_10(hoy, meses=meses_a_sumar).strftime("%Y-%m-%d")
 
         cur.execute(
             'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_preferido" = NULL, "plan_activo" = %s, "Estado" = %s WHERE "User ID" = %s',
@@ -2442,11 +2458,12 @@ async def proceso_masivo_cobros(context: ContextTypes.DEFAULT_TYPE):
             est_clean = str(estado_raw if estado_raw is not None else "0").strip().lower()
             if est_clean in ("baja", "suspendido", "3"):
                 continue
-            # Si está en plan gratuito (Estado 0) y NO pidió cambiar de plan, no se le factura
-            if est_clean == "0" and not plan_preferido:
+            # Si está en plan gratuito (Estado 0) y NO eligió un plan distinto al básico mensual sin cargo, no se le factura
+            if est_clean == "0" and (not plan_preferido or plan_preferido == "basico_1m"):
                 continue
-            # Si ya está en plan pago y su suscripción vence después de hoy, no se le factura todavía
-            if est_clean != "0" and venc_str and str(venc_str).strip() > hoy_str:
+            # Si ya está en plan pago y su suscripción vence después del día 10 del mes actual, no se le factura todavía
+            limite_venc_mes = obtener_ahora_arg().date().replace(day=10).strftime("%Y-%m-%d")
+            if est_clean != "0" and venc_str and str(venc_str).strip() > limite_venc_mes:
                 continue
             
             u_lang = obtener_idioma_usuario(int(str(user_id).split('.')[0].strip())) or 'es'
@@ -3462,9 +3479,46 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
     
     es_dia_2 = (hoy.day == 2 and momento == 'tarde')
     es_dia_5 = (hoy.day == 5 and momento == 'tarde')
+    es_dia_10 = (hoy.day == 10 and momento == 'tarde')
     es_dia_20 = (hoy.day == 20 and momento == 'tarde')
 
-    # Facturación del día 1 ya programada en job_queue.run_monthly (00:05)
+    if es_dia_5:
+        await proceso_masivo_cobros(context)
+
+    if es_dia_10:
+        try:
+            conn_10, cur_10 = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+            cur_10.execute('SELECT "User ID", "Estado", "plan_preferido", "vencimiento_suscripcion" FROM "Usuarios"')
+            for f10 in cur_10.fetchall():
+                u10_id = str(f10[0] or "").split('.')[0].strip()
+                if not u10_id:
+                    continue
+                est10 = str(f10[1] if f10[1] is not None else "0").strip().lower()
+                pref10 = str(f10[2] or "").strip()
+                venc10 = str(f10[3] or "").strip()
+
+                # Si estaba en Estado 0 y pidió subir de plan pero no pagó antes del 10: sigue en gratuito y se limpia plan_preferido
+                if est10 == "0" and pref10:
+                    cur_10.execute('UPDATE "Usuarios" SET "plan_preferido" = NULL WHERE "User ID" = %s', (u10_id,))
+                # Si tenía plan pago vencido al día 10: pasa a Estado 3 hasta que regularice
+                elif est10 not in ("0", "3", "baja", "suspendido") and venc10 and venc10 <= str_hoy:
+                    cur_10.execute('UPDATE "Usuarios" SET "Estado" = %s WHERE "User ID" = %s', ("3", u10_id))
+                    try:
+                        u10_lang = obtener_idioma_usuario(int(u10_id)) or 'es'
+                        u10_trad = obtener_traducciones_db(u10_lang) or {}
+                        msg_v10 = u10_trad.get(
+                            "10_notif_dia10_vencido",
+                            "⚠️ **Suscripción vencida (Día 10).**\n\nNo registramos el pago de la factura emitida el día 5. Tu cuenta quedó pausada hasta que regularices el abono desde el botón de abajo o en `/planes`."
+                        ).replace('\\n', '\n')
+                        btn_v10 = InlineKeyboardMarkup([[InlineKeyboardButton(u10_trad.get("04_bot_btn_activar_mes", "⭐ Activar mes en curso"), callback_data="rescate_mensual")]])
+                        await context.bot.send_message(chat_id=int(u10_id), text=msg_v10, reply_markup=btn_v10, parse_mode="Markdown")
+                    except Exception:
+                        pass
+            conn_10.commit()
+            cur_10.close()
+            conn_10.close()
+        except Exception as e_10:
+            logger.error(f"Error en cierre de pagos día 10: {e_10}")
 
     if es_dia_5 or es_dia_20:
         try:
@@ -5243,12 +5297,7 @@ def main():
                 name="recordatorio_comidas_tarde"
             )
             
-            job_queue.run_monthly(
-                callback=proceso_masivo_cobros,
-                when=dt_time(hour=0, minute=5, second=0, tzinfo=tz),
-                day=5,
-                name="facturacion_masiva_dia_5"
-            )
+            # Facturación masiva integrada en la recorrida del día 5 (ejecutar_recordatorio_comidas)
         else:
             print("⚠️ Warning: job_queue is not available.")
        
