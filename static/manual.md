@@ -9,7 +9,7 @@ IA NutriBot funciona 100% dentro de tu chat de Telegram, acompañándote paso a 
 * **Facilidad Total (Cero instalaciones):** Funciona 100% dentro de Telegram.
 * **Carga Inteligente o Manual:** Podés registrar comidas con Inteligencia Artificial (foto, audio o texto) o de forma 100% manual e ilimitada sin gastar IA.
 * **Control Integral de Salud y Actividad:** Incluye módulos de actividad física y presión arterial con reportes descargables en PDF.
-* **Cálculos de Precisión:** Para mayores de 18 años utiliza fórmulas validadas internacionalmente (método de la Marina de EE.UU. con cuello, cintura y cadera en mujeres). Para menores de 18 años aplica estándares pediátricos/juveniles de la OMS sin pedir circunferencias.
+* **Edad Mínima y Cálculos de Precisión:** Habilitado a partir de los **16 años**. Para mayores de 18 años utiliza fórmulas validadas internacionalmente (método de la Marina de EE.UU. con cuello, cintura y cadera en mujeres). Para jóvenes de 16 y 17 años aplica estándares pediátricos/juveniles de la OMS sin pedir circunferencias.
 * **Seguimiento Profesional Integrado:** Podés vincular el ID de Telegram de tu médico o nutricionista al darte de alta (o después desde `/perfil`), o usar el código genérico `123456789` para operar de forma autónoma.
 
 ---
@@ -38,7 +38,7 @@ Si repetís comidas con frecuencia, podés guardarlas en tu planilla personal co
 
 ## ✍️ D. Ingreso Manual de Comidas (`/menu`, `/ingesta` o `/ing`) — Sin IA
 
-Registro 100% manual e ilimitado (ideal para el Plan Free o cuando alcanzás tu límite diario de IA):
+Registro 100% manual e ilimitado (ideal cuando alcanzás tu límite diario de IA):
 * **Formato:** `/menu Descripción, Peso, Calorías, Proteínas, Grasas, Carbohidratos, Fibras`
 * **Datos obligatorios (3):**
   1. **Descripción:** mínimo 10 caracteres.
@@ -121,7 +121,7 @@ Enviá el comando `/receta` para recibir un enlace web personal y seguro (**expi
 
 * Desde `/perfil` podés ver tus métricas (TMB, GET, Meta / Peso de Etapa) y editar tus datos mediante botones.
 * **Ventana Biométrica (Peso, Altura, Cintura, Cuello, Cadera):** La actualización del peso es requisito mensual para mantener activos los reportes. Por precisión estadística, la edición de datos biométricos está habilitada únicamente entre el **día 25 y el día 5** del mes siguiente (del día 6 al 24 queda bloqueada si ya fue calibrada ese mes). Si actualizás tu peso después del día 24, se toma automáticamente como válido para el mes siguiente.
-* **Otros ajustes (sin bloqueo de fecha):** Desde `/perfil` podés cambiar en cualquier momento tu **Ritmo**, **Idioma**, **Nombre/Apodo** y **Profesional**.
+* **Otros ajustes (sin bloqueo de fecha):** Desde `/perfil` podés cambiar en cualquier momento tu **Ritmo**, **Idioma**, **Nombre/Apodo** y **Profesional** (si volvés a `123456789`, pasás a operar de forma autónoma y se notifica al profesional).
 
 ---
 
@@ -136,11 +136,11 @@ Enviá el comando `/receta` para recibir un enlace web personal y seguro (**expi
 
 ## A. Proceso de Alta (`/alta`)
 
-Configuración inicial única y guiada:
+Configuración inicial única y guiada (**edad mínima requerida: 16 años**):
 1. **Términos y Condiciones:** Se abren en pantalla para leer y aceptar.
 2. **Validación de Profesional:** Ingresá el ID de Telegram de tu médico/nutricionista, o **`123456789`** si usás el bot de forma autónoma.
-3. **Datos Básicos:** Nombre o apodo (mínimo 2 caracteres), sexo biológico y fecha de nacimiento (`AAAA-MM-DD`).
-4. **Medidas Biométricas:** Para mayores de 18 años solicita cintura, cuello y (en mujeres) cadera. Para menores de 18 años aplica modalidad pediátrica OMS sin pedir medidas.
+3. **Datos Básicos:** Nombre o apodo (mínimo 2 caracteres), sexo biológico y fecha de nacimiento (`AAAA-MM-DD`). Si tenés menos de 16 años, el sistema cancela el alta automáticamente.
+4. **Medidas Biométricas:** Para mayores de 18 años solicita cintura, cuello y (en mujeres) cadera. Para jóvenes de 16 y 17 años aplica modalidad pediátrica/juvenil OMS sin pedir medidas.
 5. **Ritmo del Plan:** Elegís entre **Tranquilo / Lento**, **Moderado** o **Intenso / Rápido**.
 6. **Idioma, Nivel de Movimiento Diario, Peso y Altura:** Al elegir el movimiento diario (Ligero, Moderado o Intenso), **no incluyas el deporte/gimnasio**, ya que eso se carga aparte en Actividad Física. Al finalizar recibís tu informe inicial en PDF con tu Peso de Etapa.
 
@@ -154,7 +154,7 @@ Configuración inicial única y guiada:
 
 ## C. Glosario Rápido de Comandos
 
-* `/alta`: Registro inicial y configuración biométrica.
+* `/alta`: Registro inicial y configuración biométrica (a partir de 16 años).
 * `/perfil`: Ver y actualizar peso, medidas, ritmo, idioma, nombre y profesional.
 * `/menu` (o `/ingesta`, `/ing`): Carga manual de comidas sin IA.
 * `/barra`: Carga manual por código de barras numérico (sin IA).
@@ -179,18 +179,18 @@ Configuración inicial única y guiada:
 ## A. Límites Diarios de Inteligencia Artificial
 
 El cupo diario regula fotos (platos, tensiómetros, fotos de códigos de barras), audios, textos libres, calculadora web con IA y consultas al soporte `/h`:
-* **Plan Free (Gratuito - Sin IA):** `0` fotos y `0` textos con IA por día. Todos los registros manuales (`/menu`, `/actividad`, `/barra`, `/presi`, `*CODIGO` y calculadora manual) son ilimitados.
+* **Plan Básico Sin IA:** `0` fotos y `0` textos con IA por día. Todos los registros manuales (`/menu`, `/actividad`, `/barra`, `/presi`, `*CODIGO` y calculadora manual) son ilimitados.
 * **Plan Básico:** Hasta **10 fotos** y **20 textos/audios** con IA por día.
 * **Plan Intermedio:** Hasta **20 fotos** y **40 textos/audios** con IA por día.
 * **Plan Premium:** Hasta **40 fotos** y **80 textos/audios** con IA por día.
 
-*Nota:* Las consultas a `/h` o `/soporte` descuentan del cupo diario de textos. Los precios vigentes y promociones se consultan en `/planes`. La facturación automática mensual se emite el **día 1 de cada mes**.
+*Nota:* Las consultas a `/h` o `/soporte` descuentan del cupo diario de textos. Los precios vigentes y promociones se consultan en `/planes`. La facturación automática mensual se emite el **día 5 de cada mes** según el plan preferido elegido.
 
 ## B. Constancia en Prueba Gratuita y Reactivación (Estado 3)
 
-* Para mantener el beneficio gratuito con IA, el sistema audita el **día 20** que tengas al menos **20 días válidos** en los últimos 30 días y un promedio calórico realista (entre `1.000` y `4.000 kcal/día`). Los usuarios nuevos (primeros 30 días desde el alta) tienen perdón automático por falta de días, pero no por registros irreales.
+* Para mantener el beneficio gratuito con IA, el sistema audita el **día 5** (sobre el mes anterior) que tengas al menos **12 días válidos en la 1.ª quincena (días 1 al 15)** y **12 días válidos en la 2.ª quincena (días 16 a fin de mes)**, además de un promedio calórico realista (entre `1.000` y `4.000 kcal/día`). El sistema envía preavisos preventivos el **día 20** (si te faltan días de la 1.ª quincena) y el **día 2** (antes del cierre del día 5). Los usuarios nuevos (primeros 30 días desde el alta) tienen perdón automático por falta de días, pero no por registros irreales.
 * Si la cuenta pasa a **Estado 3** (período de prueba finalizado), podés reactivar el **Plan Básico** con IA en 3 tramos según el día del mes:
   * **Días 1 al 10:** `149 ⭐` (mes completo en curso).
   * **Días 11 al 20:** `99 ⭐` (prorrateo hasta fin de mes).
   * **Días 21 a fin de mes:** `149 ⭐` (abonás el mes siguiente por adelantado y se te bonifican gratis los días restantes del mes actual).
-* Si preferís no abonarlo, podés seguir usando el bot sin costo en modo manual.
+* El proximo mes podes seleccionar el plan que mejor se adapte a tu forma de registro.
