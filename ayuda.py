@@ -28,6 +28,7 @@ from bot8a import (
     notificar_fallo_modelo_admin
 )
 logger = logging.getLogger(__name__)
+_MANUAL_COL_VERIFICADA = False
 
 
 def leer_manual_md(es_profesional: bool = False):
@@ -239,8 +240,13 @@ def generar_audio_memoria(texto: str, lang: str = 'es'):
     tts.write_to_fp(mp3_buf)
     mp3_bytes = mp3_buf.getvalue()
 
-    import imageio_ffmpeg
-    ffmpeg_bin = shutil.which("ffmpeg") or imageio_ffmpeg.get_ffmpeg_exe()
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        try:
+            import imageio_ffmpeg
+            ffmpeg_bin = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            ffmpeg_bin = None
     if ffmpeg_bin:
         try:
             proc = subprocess.run(
@@ -311,10 +317,11 @@ def obtener_contexto_para_ia(user_id):
         "vencimiento_suscripcion": "Gratuito / Sin fecha"
     }
     
+    conn, cur = None, None
     try:
         # 1. Datos básicos y plan activo desde la tabla Usuarios
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        cur.execute('SELECT "Nombre", "Estado", "Ultimo Mes Peso", "Fecha Alta", "vencimiento_suscripcion", "plan_activo" FROM "Usuarios" WHERE "User ID" = %s', (uid,))
+        cur.execute('SELECT "Nombre", "Estado", "Ultimo Mes Peso", "Fecha Alta", "vencimiento_suscripcion", "plan_activo" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid, f"{uid}.0"))
         fila = cur.fetchone()
         if fila:
             contexto["nombre"] = str(fila[0] or "Usuario").strip()
@@ -351,12 +358,18 @@ def obtener_contexto_para_ia(user_id):
                         contexto["limite_fotos"], contexto["limite_textos"] = 10, 20
                 except Exception:
                     contexto["limite_fotos"], contexto["limite_textos"] = 10, 20
-        cur.close()
-        conn.close()
     except Exception as e:
         logger.error(f"Error recopilando contexto de usuario {uid} en ayuda.py: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
 
     # 2. Límites diarios de IA reales desde la tabla Uso_IA_Diario en Supabase
+    conn_ia, cur_ia = None, None
     try:
         conn_ia, cur_ia = _asegurar_tabla_y_conectar("Uso_IA_Diario", tipo_tabla="uso_ia")
         cur_ia.execute('SELECT "fotos", "textos" FROM "Uso_IA_Diario" WHERE "user_id" = %s AND "fecha" = %s', (uid, hoy_str))
@@ -364,10 +377,15 @@ def obtener_contexto_para_ia(user_id):
         if consumo:
             contexto["fotos_hoy"] = int(consumo[0] or 0)
             contexto["consultas_texto_hoy"] = int(consumo[1] or 0)
-        cur_ia.close()
-        conn_ia.close()
     except Exception as e_ia:
         logger.error(f"Error leyendo Uso_IA_Diario para {uid} en ayuda.py: {e_ia}")
+    finally:
+        if cur_ia:
+            try: cur_ia.close()
+            except Exception: pass
+        if conn_ia:
+            try: conn_ia.close()
+            except Exception: pass
 
     # 3. Calorías acumuladas hoy y días registrados en el mes actual
     try:
@@ -649,24 +667,33 @@ async def callback_descargar_manual_usuario(update: Update, context: ContextType
     data_cb = query.data.replace("descargar_manual_user_", "").strip().lower()
     es_manual_prof = (data_cb == "profesional")
 
+    global _MANUAL_COL_VERIFICADA
     if not es_manual_prof:
+        conn_m, cur_m = None, None
         try:
             conn_m, cur_m = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-            cur_m.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "manualdescargado" TEXT;')
-            conn_m.commit()
-            cur_m.execute('SELECT "manualdescargado" FROM "Usuarios" WHERE "User ID" = %s', (uid_str,))
+            if not _MANUAL_COL_VERIFICADA:
+                cur_m.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "manualdescargado" TEXT;')
+                conn_m.commit()
+                _MANUAL_COL_VERIFICADA = True
+            cur_m.execute('SELECT "manualdescargado" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid_str, f"{uid_str}.0"))
             fila_m = cur_m.fetchone()
             if fila_m and str(fila_m[0] or "").strip() == mes_actual:
-                cur_m.close(); conn_m.close()
                 msg_ya = traducciones.get(
                     "09_manual_ya_descargado_mes",
                     "📄 **Ya descargaste el manual este mes.**\n\nEl manual no sufrió cambios desde tu última descarga. Podés consultarlo en este mismo chat o en la carpeta de **Descargas** de tu dispositivo, y volver a descargarlo nuevamente a partir del próximo mes."
                 ).replace('\\n', '\n')
                 await query.message.reply_text(msg_ya, parse_mode="Markdown")
                 return
-            cur_m.close(); conn_m.close()
         except Exception as e_chk:
             logger.error(f"Error verificando manualdescargado: {e_chk}")
+        finally:
+            if cur_m:
+                try: cur_m.close()
+                except Exception: pass
+            if conn_m:
+                try: conn_m.close()
+                except Exception: pass
 
     if es_manual_prof:
         pdf_filename = "profesional.pdf"
@@ -698,13 +725,20 @@ async def callback_descargar_manual_usuario(update: Update, context: ContextType
                     parse_mode="Markdown"
                 )
             if not es_manual_prof:
+                conn_m2, cur_m2 = None, None
                 try:
                     conn_m2, cur_m2 = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-                    cur_m2.execute('UPDATE "Usuarios" SET "manualdescargado" = %s WHERE "User ID" = %s', (mes_actual, uid_str))
+                    cur_m2.execute('UPDATE "Usuarios" SET "manualdescargado" = %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s', (mes_actual, uid_str, f"{uid_str}.0"))
                     conn_m2.commit()
-                    cur_m2.close(); conn_m2.close()
                 except Exception as e_upd:
                     logger.error(f"Error guardando manualdescargado: {e_upd}")
+                finally:
+                    if cur_m2:
+                        try: cur_m2.close()
+                        except Exception: pass
+                    if conn_m2:
+                        try: conn_m2.close()
+                        except Exception: pass
         else:
             txt_err = traducciones.get("09_manual_err_no_encontrado", "⚠️ El archivo `{pdf_filename}` no se encuentra en el servidor.").format(pdf_filename=pdf_filename)
             await query.message.reply_text(txt_err, parse_mode="Markdown")
@@ -759,7 +793,11 @@ async def cmd_soporte(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             resp = await asyncio.to_thread(solicitar_ai_rest, consulta_directa, lang, "", user_id)
             txt_cierre = traducciones.get("09_ayuda_cierre_h", "\n\n💡 *Para realizar otra consulta, volvé a enviar el comando /h o /soporte.*").replace("\\n", "\n")
-            await msg_esp.edit_text(resp.replace("**", "*") + txt_cierre, parse_mode="Markdown")
+            txt_out = resp.replace("**", "*") + txt_cierre
+            try:
+                await msg_esp.edit_text(txt_out, parse_mode="Markdown")
+            except Exception:
+                await msg_esp.edit_text(txt_out.replace("*", "").replace("_", ""))
         except Exception:
             await msg_esp.edit_text(traducciones.get("09_ayuda_error_manual", "❌ Error al consultar el manual."))
         return

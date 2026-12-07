@@ -11,6 +11,7 @@ from telegram.ext import ContextTypes
 from bot8a import _obtener_conexion_db, _asegurar_tabla_y_conectar, es_administrador, limpiar_cache_traducciones
 
 logger = logging.getLogger(__name__)
+_ESTADO_TEXT_VERIFICADO = False
 
 # =============================================================================================================================================
 #              INICIO                              FUNCIONES ADMINISTRADOR                           INICIO
@@ -34,16 +35,18 @@ async def cmd_bloquear_usuario(update: Update, context: ContextTypes.DEFAULT_TYP
     comando = update.message.text.split()[0].lower()
     nuevo_estado = "0" if "desbloquear" in comando else "suspendido"
 
+    global _ESTADO_TEXT_VERIFICADO
+    conn, cur = None, None
     try:
+        uid_c = target_id.split('.')[0].strip()
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        # Aseguramos que la columna Estado soporte texto o números
-        cur.execute('ALTER TABLE "Usuarios" ALTER COLUMN "Estado" TYPE TEXT;')
-        cur.execute('UPDATE "Usuarios" SET "Estado" = %s WHERE "User ID" = %s', (nuevo_estado, target_id))
+        if not _ESTADO_TEXT_VERIFICADO:
+            cur.execute('ALTER TABLE "Usuarios" ALTER COLUMN "Estado" TYPE TEXT;')
+            _ESTADO_TEXT_VERIFICADO = True
+        cur.execute('UPDATE "Usuarios" SET "Estado" = %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s', (nuevo_estado, uid_c, f"{uid_c}.0"))
         afectados = cur.rowcount
         conn.commit()
         limpiar_cache_traducciones()
-        cur.close()
-        conn.close()
 
         if afectados > 0:
             accion = "rehabilitado (Estado = 0)" if nuevo_estado == "0" else "SUSPENDIDO permanentemente"
@@ -51,7 +54,17 @@ async def cmd_bloquear_usuario(update: Update, context: ContextTypes.DEFAULT_TYP
         else:
             await update.message.reply_text(f"⚠️ No se encontró ningún usuario con el ID `{target_id}` en la tabla Usuarios.", parse_mode="Markdown")
     except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
         await update.message.reply_text(f"❌ Error al cambiar estado del usuario: `{e}`", parse_mode="Markdown")
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
         
 
 # ---------------------------------------------------------------------------------------------------------------------------------------------
@@ -101,7 +114,7 @@ async def cmd_desarmar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE)
         mapa_comandos_ingles = {
             "/alta": "/register", "/barra": "/barcode", "/borracomida": "/delmeal",
             "/comidas": "/meals", "/dia": "/day", "/eliminar": "/delete",
-            "/GET": "/get", "/inicio": "/start", "/ayuda": "/help",
+            "/get": "/get", "/inicio": "/start", "/ayuda": "/help",
             "/mes": "/month", "/planes": "/plans", "/perfil": "/profile",
             "/peso": "/weight", "/presi": "/pressure", "/receta": "/recipe",
             "/semana": "/week", "/x": "/exit", "/cancelar": "/cancel",
@@ -306,36 +319,40 @@ async def cmd_armar_excel(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ruta_archivo_local = f"{nombre_tabla}.xlsx"
         df_trad.to_excel(ruta_archivo_local, index=False)
 
-        # Lógica según el modo:
-        if modo_agregar:
-            # Modo agregar: Nos conectamos sin hacer DROP
+        conn, cur = None, None
+        try:
             conn = _obtener_conexion_db()
             cur = conn.cursor()
-        else:
-            # Modo normal: Borra la tabla y la crea de cero dinámicamente con las columnas del Excel
-            conn = _obtener_conexion_db()
-            cur = conn.cursor()
-            cur.execute(f'DROP TABLE IF EXISTS "{nombre_tabla}"')
-            columnas_creacion = ', '.join([f'"{c}" TEXT' for c in df_trad.columns])
-            cur.execute(f'CREATE TABLE "{nombre_tabla}" (id SERIAL PRIMARY KEY, {columnas_creacion})')
+            if not modo_agregar:
+                cur.execute(f'DROP TABLE IF EXISTS "{nombre_tabla}"')
+                columnas_creacion = ', '.join([f'"{c}" TEXT' for c in df_trad.columns])
+                cur.execute(f'CREATE TABLE "{nombre_tabla}" (id SERIAL PRIMARY KEY, {columnas_creacion})')
+
+            columnas = list(df_trad.columns)
+            cols_sql = ', '.join([f'"{c}"' for c in columnas])
+            placeholders = ', '.join(['%s'] * len(columnas))
+            query_insert = f'INSERT INTO "{nombre_tabla}" ({cols_sql}) VALUES ({placeholders})'
+
+            filas_insertadas = 0
+            for _, row in df_trad.iterrows():
+                valores = [None if pd.isna(row[col]) else str(row[col]).strip() for col in columnas]
+                cur.execute(query_insert, tuple(valores))
+                filas_insertadas += 1
+
             conn.commit()
-
-        columnas = list(df_trad.columns)
-        cols_sql = ', '.join([f'"{c}"' for c in columnas])
-        placeholders = ', '.join(['%s'] * len(columnas))
-        
-        query_insert = f'INSERT INTO "{nombre_tabla}" ({cols_sql}) VALUES ({placeholders})'
-
-        filas_insertadas = 0
-        for _, row in df_trad.iterrows():
-            valores = [None if pd.isna(row[col]) else str(row[col]).strip() for col in columnas]
-            cur.execute(query_insert, tuple(valores))
-            filas_insertadas += 1
-
-        conn.commit()
-        limpiar_cache_traducciones()
-        cur.close()
-        conn.close()
+            limpiar_cache_traducciones()
+        except Exception:
+            if conn:
+                try: conn.rollback()
+                except Exception: pass
+            raise
+        finally:
+            if cur:
+                try: cur.close()
+                except Exception: pass
+            if conn:
+                try: conn.close()
+                except Exception: pass
 
         if modo_agregar:
             msg_exito = f"➕ **¡Bloque agregado con éxito!**\nSe añadieron {filas_insertadas} registros nuevos a la tabla `{nombre_tabla}` en Supabase sin borrar los anteriores."
@@ -388,39 +405,39 @@ async def cmd_subir(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         df.columns = [str(c).strip() for c in df.columns]
 
-        conn = _obtener_conexion_db()
-        cur = conn.cursor()
-        
-        # Borra la tabla vieja y la recrea dinámicamente con las columnas del Excel importado
-        cur.execute(f'DROP TABLE IF EXISTS "{nombre_tabla}"')
-        columnas_creacion = ', '.join([f'"{c}" TEXT' for c in df.columns])
-        cur.execute(f'CREATE TABLE "{nombre_tabla}" (id SERIAL PRIMARY KEY, {columnas_creacion})')
-        conn.commit()
-        
-        columnas = list(df.columns)
-        cols_sql = ', '.join([f'"{c}"' for c in columnas])
-        placeholders = ', '.join(['%s'] * len(columnas))
-        
-        query_insert = f'INSERT INTO "{nombre_tabla}" ({cols_sql}) VALUES ({placeholders})'
+        conn, cur = None, None
+        try:
+            conn = _obtener_conexion_db()
+            cur = conn.cursor()
+            cur.execute(f'DROP TABLE IF EXISTS "{nombre_tabla}"')
+            columnas_creacion = ', '.join([f'"{c}" TEXT' for c in df.columns])
+            cur.execute(f'CREATE TABLE "{nombre_tabla}" (id SERIAL PRIMARY KEY, {columnas_creacion})')
 
-        filas_insertadas = 0
-        for _, row in df.iterrows():
-            valores = []
-            for col in columnas:
-                val = row[col]
-                if pd.isna(val):
-                    val = None
-                else:
-                    val = str(val).strip()
-                valores.append(val)
+            columnas = list(df.columns)
+            cols_sql = ', '.join([f'"{c}"' for c in columnas])
+            placeholders = ', '.join(['%s'] * len(columnas))
+            query_insert = f'INSERT INTO "{nombre_tabla}" ({cols_sql}) VALUES ({placeholders})'
 
-            cur.execute(query_insert, tuple(valores))
-            filas_insertadas += 1
+            filas_insertadas = 0
+            for _, row in df.iterrows():
+                valores = [None if pd.isna(row[col]) else str(row[col]).strip() for col in columnas]
+                cur.execute(query_insert, tuple(valores))
+                filas_insertadas += 1
 
-        conn.commit()
-        limpiar_cache_traducciones()
-        cur.close()
-        conn.close()
+            conn.commit()
+            limpiar_cache_traducciones()
+        except Exception:
+            if conn:
+                try: conn.rollback()
+                except Exception: pass
+            raise
+        finally:
+            if cur:
+                try: cur.close()
+                except Exception: pass
+            if conn:
+                try: conn.close()
+                except Exception: pass
 
         msg_exito = f"✅ ¡Éxito! La tabla `{nombre_tabla}` fue leída del servidor y sincronizada en Supabase con {filas_insertadas} registros."
         await mensaje_espera.edit_text(msg_exito, parse_mode="Markdown")
@@ -452,14 +469,12 @@ async def cmd_descargar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     msg_consultando = f"⏳ Consultando y preparando la tabla `{nombre_tabla}`..."
     mensaje_espera = await update.message.reply_text(msg_consultando, parse_mode="Markdown")
 
+    conn, cur = None, None
     try:
         conn = _obtener_conexion_db()
         cur = conn.cursor()
         query = f'SELECT * FROM "{nombre_tabla}"'
         df = pd.read_sql(query, conn)
-        
-        cur.close()
-        conn.close()
 
         if df.empty:
             msg_vacia = f"⚠️ La tabla `{nombre_tabla}` existe pero está vacía."
@@ -497,6 +512,13 @@ async def cmd_descargar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.error(f"Error al descargar la tabla {nombre_tabla} para el usuario {user_id}: {e}", exc_info=True)
         msg_err = f"❌ No se pudo descargar la tabla `{nombre_tabla}`.\nError: `{e}`"
         await mensaje_espera.edit_text(msg_err, parse_mode="Markdown")
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
         
 # =========================================================================================================================================
 #              FINAL                             FUNCIONES ADMINISTRADOR                                  FINAL

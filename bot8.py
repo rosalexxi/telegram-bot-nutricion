@@ -19,7 +19,8 @@ from bot8a import (
     _sub_manejar_plantilla_comida,
     _sub_manejar_voz_actividad,
     obtener_precio_plan_mensual,
-    _llamar_openrouter_sync
+    _llamar_openrouter_sync,
+    _calcular_y_actualizar_factor_mes_anterior
 )
 
 import web
@@ -353,8 +354,8 @@ def construir_texto_listado_comidas(user_id, comidas, traducciones=None):
         nombre_raw = str(p.get('Nombre', ''))
         desc_raw = str(p.get('Descripcion') or p.get('Momento', ''))
         
-        nombre = nombre_raw.replace('§', '').replace('<', '&lt;').replace('>', '&gt;').replace('&', '&amp;').strip()
-        descripcion = desc_raw.replace('§', '').replace('<', '&lt;').replace('>', '&gt;').replace('&', '&amp;').strip()
+        nombre = html.escape(nombre_raw.replace('§', '').strip())
+        descripcion = html.escape(desc_raw.replace('§', '').strip())
         
         if descripcion and descripcion.lower() != nombre.lower():
             linea = f"• <b>{nombre}</b>: {descripcion}\n"
@@ -476,8 +477,8 @@ def generar_pdf_comidas_bytes(plantillas, user_id=None):
             desc_limpia = str(p.get("Descripcion") or p.get("Momento", "")).replace('§', '').strip()
 
             table_data.append([
-                Paragraph(nombre_limpio, body_style),
-                Paragraph(desc_limpia, body_style),
+                Paragraph(html.escape(nombre_limpio), body_style),
+                Paragraph(html.escape(desc_limpia), body_style),
                 Paragraph(f"{float(p.get('Peso', 0)):.1f}", body_style),
                 Paragraph(f"{float(p.get('Calorias', 0)):.1f}", body_style),
                 Paragraph(f"{float(p.get('Proteinas', 0)):.1f}", body_style),
@@ -556,9 +557,7 @@ def detectar_y_leer_codigo_barras_ia(base64_image: str) -> str:
     # Modelos de Groq con capacidad de Visión (leen imágenes)
 
     modelos_groq = [
-        GROQ_MODELO_VISION,
-        GROQ_MODELO_1,
-        GROQ_MODELO_3
+        GROQ_MODELO_VISION
     ]
 
     for modelo in modelos_groq:
@@ -1114,7 +1113,7 @@ def generar_pdf_actividad_bytes(mes_str, df_act, user_id):
             table_data.append([
                 Paragraph(fecha_r, body_style),
                 Paragraph(f"{min_r} min" if min_r > 0 else "-", body_style),
-                Paragraph(alim_r, body_style),
+                Paragraph(html.escape(alim_r), body_style),
                 Paragraph(f"{kcal_r:.0f} kcal", body_style)
             ])
 
@@ -1295,7 +1294,7 @@ async def mostrar_resumen_actividad_mes(update: Update, context: ContextTypes.DE
     año_str, mes_num_str = mes_str.split('-')
     
     if mes_str == ahora.strftime("%Y-%m"):
-        dias_divisor = max(1, ahora.day - 1)
+        dias_divisor = max(1, ahora.day)
     else:
         dias_divisor = calendar.monthrange(int(año_str), int(mes_num_str))[1]
 
@@ -1669,9 +1668,12 @@ async def handle_message(update: Update, context: ContextTypes.DEFAULT_TYPE):
         
             resp = await asyncio.to_thread(solicitar_ai_rest, consulta, lang, "", user_id)
 
-            txt_cierre = traducciones.get("09_ayuda_cierre_h", "\n\n💡 *Para realizar otra consulta, volvé a enviar el comando /h o /soporte.*")
+            txt_cierre = traducciones.get("09_ayuda_cierre_h", "\n\n💡 *Para realizar otra consulta, volvé a enviar el comando /h o /soporte.*").replace("\\n", "\n")
             respuesta_final = resp.replace("**", "*") + txt_cierre
-            await msg_esp.edit_text(respuesta_final, parse_mode="Markdown")
+            try:
+                await msg_esp.edit_text(respuesta_final, parse_mode="Markdown")
+            except Exception:
+                await msg_esp.edit_text(respuesta_final.replace("*", "").replace("_", ""))
         except Exception:
             txt_err_manual = traducciones.get("09_ayuda_error_manual", "❌ Error al consultar el manual.")
             await msg_esp.edit_text(txt_err_manual)
@@ -1999,7 +2001,7 @@ async def handle_voice(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if context.user_data.get("awaiting_edit_item_val"):
             try: await msg.delete()
             except Exception: pass
-            await _sub_manejar_edicion_item(update, context, transcription, update.effective_chat.id)
+            await _sub_manejar_edicion_item(update, context, transcription, update.effective_chat.id, desde_audio=True)
             return
 
         if context.user_data.get("awaiting_activity_voice"):
@@ -2109,12 +2111,11 @@ async def cmd_pagar(update: Update, context: ContextTypes.DEFAULT_TYPE):
     lang = obtener_idioma_usuario(user_id) or 'es'
     traducciones = obtener_traducciones_db(lang) or {}
 
+    conn, cur = None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Planes", tipo_tabla="planes")
         cur.execute('SELECT "plan_id", "descripcion", "estrellas" FROM "Planes" WHERE "activo" = TRUE ORDER BY "estrellas" ASC, "id" ASC')
         planes = cur.fetchall()
-        cur.close()
-        conn.close()
 
         if not planes:
             msg_sin_planes = traducciones.get("10_pagar_sin_planes", "⚠️ No hay planes de pago disponibles en este momento.")
@@ -2129,11 +2130,12 @@ async def cmd_pagar(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
         # Consultar plan actual del usuario para mostrarlo arriba
         info_plan_actual = ""
+        conn_u, cur_u = None, None
         try:
+            uid_s = str(user_id).split('.')[0].strip()
             conn_u, cur_u = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-            cur_u.execute('SELECT "Estado", "plan_activo", "plan_preferido", "vencimiento_suscripcion" FROM "Usuarios" WHERE "User ID" = %s', (str(user_id),))
+            cur_u.execute('SELECT "Estado", "plan_activo", "plan_preferido", "vencimiento_suscripcion" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid_s, f"{uid_s}.0"))
             fu = cur_u.fetchone()
-            cur_u.close(); conn_u.close()
             if fu:
                 est_u = str(fu[0] if fu[0] is not None else "0").strip().lower()
                 p_act = str(fu[1] or "basico_1m").strip()
@@ -2150,6 +2152,13 @@ async def cmd_pagar(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 info_plan_actual += "\n"
         except Exception:
             pass
+        finally:
+            if cur_u:
+                try: cur_u.close()
+                except Exception: pass
+            if conn_u:
+                try: conn_u.close()
+                except Exception: pass
 
         reply_markup = InlineKeyboardMarkup(keyboard)
         msg_titulo = info_plan_actual + traducciones.get("10_pagar_titulo", "⭐ **Seleccioná el plan con el que deseás abonar o renovar tu suscripción:**\n\n"
@@ -2164,6 +2173,13 @@ async def cmd_pagar(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.error(f"Error al cargar planes dinámicos para /pagar: {e}")
         msg_error = traducciones.get("10_pagar_error_carga", "❌ Ocurrió un error al cargar las opciones de pago.")
         await update.message.reply_text(msg_error)
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
 
 # 2. MANEJADOR DE BOTONES DE PLANES (Callback Query)
 # =========================================================================
@@ -2207,12 +2223,11 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     plan_id = data.replace("comprar_", "")
 
+    conn_p, cur_p, conn, cur = None, None, None, None
     try:
-        conn, cur = _asegurar_tabla_y_conectar("Planes", tipo_tabla="planes")
-        cur.execute('SELECT "descripcion", "estrellas" FROM "Planes" WHERE "plan_id" = %s', (plan_id,))
-        plan = cur.fetchone()
-        cur.close()
-        conn.close()
+        conn_p, cur_p = _asegurar_tabla_y_conectar("Planes", tipo_tabla="planes")
+        cur_p.execute('SELECT "descripcion", "estrellas" FROM "Planes" WHERE "plan_id" = %s', (plan_id,))
+        plan = cur_p.fetchone()
 
         if not plan:
             msg_no_disp = traducciones.get("10_pagar_plan_no_disp", "❌ El plan seleccionado ya no está disponible.")
@@ -2222,16 +2237,15 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         descripcion_db, estrellas = plan[0], plan[1]
         descripcion = traducciones.get(str(plan_id).strip(), descripcion_db)
 
+        uid_c = str(user_id).split('.')[0].strip()
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        cur.execute('SELECT "Estado" FROM "Usuarios" WHERE "User ID" = %s', (user_id,))
+        cur.execute('SELECT "Estado" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid_c, f"{uid_c}.0"))
         row_est = cur.fetchone()
         est_actual = str(row_est[0] if row_est and row_est[0] is not None else "0").strip().lower()
 
         if est_actual == "0" and plan_id == "basico_1m":
-            cur.execute('UPDATE "Usuarios" SET "plan_preferido" = NULL WHERE "User ID" = %s', (user_id,))
+            cur.execute('UPDATE "Usuarios" SET "plan_preferido" = NULL WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s', (uid_c, f"{uid_c}.0"))
             conn.commit()
-            cur.close()
-            conn.close()
             msg_ya_basico = traducciones.get(
                 "10_pagar_ya_basico_gratis",
                 "ℹ️ **Ya tenés activo el Plan Básico sin cargo.**\n\nMientras cumplas con los 12 días por quincena no se te emitirá factura. Si deseás más capacidad o pasar al plan manual sin IA, seleccioná cualquiera de los otros planes."
@@ -2239,10 +2253,8 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await query.edit_message_text(msg_ya_basico, parse_mode="Markdown")
             return
 
-        cur.execute('UPDATE "Usuarios" SET "plan_preferido" = %s WHERE "User ID" = %s', (plan_id, user_id))
+        cur.execute('UPDATE "Usuarios" SET "plan_preferido" = %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s', (plan_id, uid_c, f"{uid_c}.0"))
         conn.commit()
-        cur.close()
-        conn.close()
 
         msg_enviado_tpl = traducciones.get(
             "10_pagar_preferido_guardado",
@@ -2254,6 +2266,11 @@ async def boton_elegir_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         logger.error(f"Error procesando la selección de plan para el usuario {user_id}: {e}")
         msg_err_proc = traducciones.get("10_pagar_error_proc", "❌ Ocurrió un error al procesar tu selección.")
         await query.edit_message_text(msg_err_proc)
+    finally:
+        for _c in (cur_p, conn_p, cur, conn):
+            if _c:
+                try: _c.close()
+                except Exception: pass
 
 # 3. COMANDO ADMINISTRATIVO /cobrar (Cobro Manual por ID y Estrellas)
 # =========================================================================
@@ -2330,6 +2347,8 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
     payload = payment.invoice_payload
     total_estrellas_pagadas = payment.total_amount
 
+    conn, cur, conn_p, cur_p = None, None, None, None
+    uid_c = str(user_id).split('.')[0].strip()
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
 
@@ -2350,8 +2369,8 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
                 nuevo_vencimiento = _proximo_dia_10(hoy, meses=1).strftime("%Y-%m-%d")
 
             cur.execute(
-                'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_activo" = %s, "Estado" = %s WHERE "User ID" = %s',
-                (nuevo_vencimiento, "basico_1m", "10", user_id)
+                'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_activo" = %s, "Estado" = %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s',
+                (nuevo_vencimiento, "basico_1m", "10", uid_c, f"{uid_c}.0")
             )
             conn.commit()
             cur.close()
@@ -2368,8 +2387,8 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
         # Lógica de pago manual
         if "pago_manual" in payload:
             cur.execute(
-                'UPDATE "Usuarios" SET "saldo_estrellas" = COALESCE("saldo_estrellas", 0) + %s WHERE "User ID" = %s',
-                (total_estrellas_pagadas, user_id)
+                'UPDATE "Usuarios" SET "saldo_estrellas" = COALESCE("saldo_estrellas", 0) + %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s',
+                (total_estrellas_pagadas, uid_c, f"{uid_c}.0")
             )
             conn.commit()
             cur.close()
@@ -2390,8 +2409,8 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
             nuevo_vencimiento = _proximo_dia_10(hoy, meses=1).strftime("%Y-%m-%d")
 
             cur.execute(
-                'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_activo" = %s, "Estado" = %s WHERE "User ID" = %s',
-                (nuevo_vencimiento, plan_id, "10", user_id)
+                'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_activo" = %s, "Estado" = %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s',
+                (nuevo_vencimiento, plan_id, "10", uid_c, f"{uid_c}.0")
             )
             conn.commit()
             cur.close()
@@ -2418,8 +2437,8 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
         nuevo_vencimiento = _proximo_dia_10(hoy, meses=meses_a_sumar).strftime("%Y-%m-%d")
 
         cur.execute(
-            'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_preferido" = NULL, "plan_activo" = %s, "Estado" = %s WHERE "User ID" = %s',
-            (nuevo_vencimiento, plan_id, "10", user_id)
+            'UPDATE "Usuarios" SET "vencimiento_suscripcion" = %s, "plan_preferido" = NULL, "plan_activo" = %s, "Estado" = %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s',
+            (nuevo_vencimiento, plan_id, "10", uid_c, f"{uid_c}.0")
         )
 
         conn.commit()
@@ -2437,10 +2456,16 @@ async def successful_payment_handler(update: Update, context: ContextTypes.DEFAU
         logger.error(f"❌ Error al procesar pago exitoso para {user_id}: {e}")
         msg_err_pago = traducciones.get("10_pago_error_ficha", "⚠️ El pago se realizó pero hubo un error al actualizar tu ficha.")
         await update.message.reply_text(msg_err_pago)
+    finally:
+        for _c in (cur_p, conn_p, cur, conn):
+            if _c:
+                try: _c.close()
+                except Exception: pass
 # 5. PROCESO MASIVO DE FACTURACIÓN AUTOMÁTICA
 # =========================================================================
 async def proceso_masivo_cobros(context: ContextTypes.DEFAULT_TYPE):
     """Proceso periódico que emite facturas considerando el plan preferido o 1 mes por defecto."""
+    conn, cur, conn_p, cur_p = None, None, None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
         cur.execute('SELECT "User ID", "plan_preferido", "Estado", "plan_activo", "vencimiento_suscripcion" FROM "Usuarios"')
@@ -2500,10 +2525,13 @@ async def proceso_masivo_cobros(context: ContextTypes.DEFAULT_TYPE):
                 
             await asyncio.sleep(2)
 
-        cur.close()
-        conn.close()
     except Exception as e:
         logger.error(f"Error en el proceso masivo de cobros: {e}")
+    finally:
+        for _c in (cur_p, conn_p, cur, conn):
+            if _c:
+                try: _c.close()
+                except Exception: pass
         
 # =============================================================================================================================================
 #                FINAL                            COMANDOS FACTURACION                             FINAL 
@@ -2673,7 +2701,7 @@ def generar_pdf_diario_bytes(fecha_str, df_diario, user_id):
     
     story = [
         Paragraph(f"<b>{t_titulo_tmpl.format(fecha_str=fecha_str)}</b>", title_style),
-        Paragraph(t_usr_tmpl.format(user_id=user_id), body_style),
+        Paragraph(re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t_usr_tmpl.format(user_id=user_id)), body_style),
         HRFlowable(width="100%", thickness=1, color=colors.HexColor('#2563EB'), spaceAfter=10)
     ]
 
@@ -2730,8 +2758,8 @@ def generar_pdf_diario_bytes(fecha_str, df_diario, user_id):
                     break
 
             table_data.append([
-                Paragraph(momento_traducido, body_style),
-                Paragraph(str(r.get('Alimento', '')), body_style),
+                Paragraph(html.escape(momento_traducido), body_style),
+                Paragraph(html.escape(str(r.get('Alimento', ''))), body_style),
                 Paragraph(f"{r.get('Peso', 0):.1f}g", body_style),
                 Paragraph(f"{r.get('Calorias', 0):.1f}", body_style),
                 Paragraph(f"{r.get('Proteinas', 0):.1f}g", body_style),
@@ -3127,7 +3155,7 @@ async def mostrar_resumen_mes(update: Update, context: ContextTypes.DEFAULT_TYPE
         
         if not df_datos.empty and 'Fecha' in df_datos.columns:
             df_datos['Fecha_dt'] = pd.to_datetime(df_datos['Fecha'], errors='coerce')
-            hoy_comienzo = pd.Timestamp.now().floor('D')
+            hoy_comienzo = pd.Timestamp(ahora.replace(tzinfo=None)).floor('D')
             
             if mes_str == mes_actual_str:
                 df_mes = df_datos[
@@ -3291,8 +3319,8 @@ async def generar_y_enviar_pdf_resumen(update: Update, context: ContextTypes.DEF
         df_datos = await asyncio.to_thread(obtener_datos_usuario, user_id) 
         
         if not df_datos.empty and 'Fecha' in df_datos.columns:
-            df_datos['Fecha_dt'] = pd.to_datetime(df_datos['Fecha'])
-            hoy_comienzo = pd.Timestamp.now().floor('D')
+            df_datos['Fecha_dt'] = pd.to_datetime(df_datos['Fecha'], errors='coerce')
+            hoy_comienzo = pd.Timestamp(ahora.replace(tzinfo=None)).floor('D')
             
             if mes_str == mes_actual_str:
                 df_mes = df_datos[
@@ -3482,10 +3510,8 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
     es_dia_10 = (hoy.day == 10 and momento == 'tarde')
     es_dia_20 = (hoy.day == 20 and momento == 'tarde')
 
-    if es_dia_5:
-        await proceso_masivo_cobros(context)
-
     if es_dia_10:
+        conn_10, cur_10 = None, None
         try:
             conn_10, cur_10 = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
             cur_10.execute('SELECT "User ID", "Estado", "plan_preferido", "vencimiento_suscripcion" FROM "Usuarios"')
@@ -3515,19 +3541,34 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
                     except Exception:
                         pass
             conn_10.commit()
-            cur_10.close()
-            conn_10.close()
         except Exception as e_10:
             logger.error(f"Error en cierre de pagos día 10: {e_10}")
+        finally:
+            if cur_10:
+                try: cur_10.close()
+                except Exception: pass
+            if conn_10:
+                try: conn_10.close()
+                except Exception: pass
 
     if es_dia_5 or es_dia_20:
+        conn, cur = None, None
+        usuarios_vencen = []
         try:
             conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
             mes_actual_prefix = hoy.strftime("%Y-%m")
             cur.execute('SELECT "User ID", "vencimiento_suscripcion" FROM "Usuarios" WHERE "vencimiento_suscripcion" LIKE %s', (f"{mes_actual_prefix}%",))
             usuarios_vencen = cur.fetchall()
-            cur.close()
-            conn.close()
+        except Exception as ex_aviso_db:
+            logger.error(f"Error consultando vencimientos día 5/20: {ex_aviso_db}")
+        finally:
+            if cur:
+                try: cur.close()
+                except Exception: pass
+            if conn:
+                try: conn.close()
+                except Exception: pass
+        try:
 
             for u_ven in usuarios_vencen:
                 u_id_str = str(u_ven[0]).split('.')[0].strip()
@@ -3537,13 +3578,13 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
 
                     if es_dia_5:
                         mensaje = u_trad.get(
-                            "08_inf_venc_dia5", 
-                            "🔔 **Aviso de Suscripción:** Te recordamos que tu plan actual vence a finales de este mes. Podés verificar las opciones de renovación o elegir una promoción ingresando al comando `/pagar`."
+                            "08_inf_venc_dia5",
+                            "🔔 **Aviso de Suscripción:** Hoy día 5 se emite la facturación y tu ciclo vence el día 10. Podés revisar o cambiar tu plan ingresando a `/planes`."
                         )
                     else:
                         mensaje = u_trad.get(
-                            "08_inf_venc_dia20", 
-                            "📢 **Próxima Facturación:** Te recordamos que a fin de mes se emitirá la factura para renovar tu suscripción. Si deseás cambiar de plan o elegir alguna de nuestras promociones especiales, podés seleccionarla usando el comando `/pagar`."
+                            "08_inf_venc_dia20",
+                            "📢 **Próxima Facturación:** Te recordamos que el día 5 del próximo mes se emitirá la factura de renovación (con vencimiento el día 10). Si deseás cambiar de plan o elegir una promoción, podés seleccionarla usando `/planes`."
                         )
 
                     await context.bot.send_message(
@@ -3635,11 +3676,15 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
                 promedio_irreal = False
                 promedio_calorico = 0
                 if dias_validos > 0:
-                    calorias_totales = sum(
-                        float(r.get("Calorías (kcal)", r.get("Calorias", 0)))
-                        for r in registros_u
-                        if r.get("Fecha") and ini_q1 <= datetime.strptime(r["Fecha"].strip(), "%Y-%m-%d").date() <= fin_q2 and float(r.get("Calorías (kcal)", r.get("Calorias", 0))) > 0
-                    )
+                    calorias_totales = 0.0
+                    for r in registros_u:
+                        try:
+                            f_r = datetime.strptime(str(r.get("Fecha") or "").strip()[:10], "%Y-%m-%d").date()
+                            c_r = float(r.get("Calorías (kcal)", r.get("Calorias", 0)) or 0)
+                            if ini_q1 <= f_r <= fin_q2 and c_r > 0:
+                                calorias_totales += c_r
+                        except Exception:
+                            continue
                     promedio_calorico = calorias_totales / dias_validos
                     if promedio_calorico < 1000 or promedio_calorico > 4000:
                         promedio_irreal = True
@@ -3676,8 +3721,8 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
                             ahora_raw = ahora_raw.replace(tzinfo=None)
                         ahora_ts = pd.Timestamp(ahora_raw)
 
-                        inicio_rango = (ahora_ts.floor('D') - pd.Timedelta(days=7)).date()
-                        fin_rango = (ahora_ts.floor('D') - pd.Timedelta(seconds=1)).date()
+                        inicio_rango = (ahora_ts.floor('D') - pd.Timedelta(days=8)).date()
+                        fin_rango = (ahora_ts.floor('D') - pd.Timedelta(days=2)).date()
                         etiqueta_periodo = traducciones.get("08_notif_etiqueta_semana", "Semana Anterior (Lunes a Domingo)")
 
                         txt_resumen, m = await asyncio.to_thread(_generar_texto_resumen_semanal, user_id, inicio_rango, fin_rango, etiqueta_periodo)
@@ -3796,7 +3841,10 @@ async def ejecutar_recordatorio_comidas(context: ContextTypes.DEFAULT_TYPE, mome
 
         except Exception as e:
             logger.error(f"Error procesando usuario {user_id}: {e}")
-            
+
+    if es_dia_5:
+        await proceso_masivo_cobros(context)
+
 # ======================================================================================================================================
 #                   FINAL                                    COMANDOS INFORMES                                   FINAL
 # =====================================================================================================================================
@@ -4095,8 +4143,8 @@ async def cmd_ingreso_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.message.reply_text(txt_bloq.replace('\\n', '\n'), parse_mode="Markdown")
             return ConversationHandler.END
         else:
-            perfil_existente = obtener_perfil_usuario(user_id) or {}
-            nombre_usr = perfil_existente.get('nombre', 'Usuario') if perfil_existente else 'Usuario'
+            perfil_existente = obtener_datos_completos_usuario(user_id) or {}
+            nombre_usr = perfil_existente.get('Nombre', 'Usuario') if perfil_existente else 'Usuario'
             txt_activo = traducciones.get('09_ing_cuenta_activa_aviso', 
                 "ℹ **¡Ya tenés una cuenta activa, {nombre_usr}!**\n\nTu ficha ya está registrada en el sistema con el ID `{user_id}`.\nPodés consultar o actualizar tu información en cualquier momento con el comando `/perfil`."
             ).format(nombre_usr=nombre_usr, user_id=user_id)
@@ -4384,24 +4432,8 @@ async def ing_recibir_altura(update: Update, context: ContextTypes.DEFAULT_TYPE)
     }
 
     datos_usuario["edad"] = calcular_edad_desde_cumple(datos_usuario["cumple"]) if 'calcular_edad_desde_cumple' in globals() else 40
-    datos_usuario["peso_ideal"] = round(calcular_peso_ideal(datos_usuario["sexo"], datos_usuario["altura"], edad=datos_usuario["edad"]), 1)
-    datos_usuario["peso_etapa"] = calcular_peso_etapa(datos_usuario["peso"], datos_usuario["peso_ideal"], datos_usuario["ritmo"]) if 'calcular_peso_etapa' in globals() else datos_usuario["peso"]
-    
-    genero_str = "femenino" if str(datos_usuario["sexo"]).upper() in ["F", "FEMENINO", "MUJER"] else "masculino"
-    tmb, get_calorias = calcular_tmb_y_get(
-        peso_actual=datos_usuario["peso"], 
-        altura_cm=datos_usuario["altura"], 
-        edad=datos_usuario["edad"], 
-        genero=genero_str, 
-        actividad=datos_usuario["ocupacion"],
-        cadera_cm=datos_usuario["cadera"]
-    )
-
-    datos_usuario["tmb"] = tmb
-    datos_usuario["get"] = get_calorias
-
     ritmo_cap = str(datos_usuario["ritmo"]).capitalize()
-    txt_procesando = traducciones.get('09_ing_procesando_informe_ia', 
+    txt_procesando = traducciones.get('09_ing_procesando_informe_ia',
         "✅ Datos completados.\n\n⏳ *Creando planillas y redactando tu informe inicial personalizado con IA...*"
     )
     msg_espera = await update.message.reply_text(txt_procesando, parse_mode="Markdown")
@@ -4409,6 +4441,20 @@ async def ing_recibir_altura(update: Update, context: ContextTypes.DEFAULT_TYPE)
     try:
         loop = asyncio.get_running_loop()
         await loop.run_in_executor(None, cmd_nuevo_usuario, datos_usuario)
+
+        datos_usuario["peso_ideal"] = round(calcular_peso_ideal(datos_usuario["sexo"], datos_usuario["altura"], edad=datos_usuario["edad"]), 1)
+        datos_usuario["peso_etapa"] = calcular_peso_etapa(datos_usuario["peso"], datos_usuario["peso_ideal"], datos_usuario["ritmo"]) if 'calcular_peso_etapa' in globals() else datos_usuario["peso"]
+        genero_str = "femenino" if str(datos_usuario["sexo"]).upper() in ["F", "FEMENINO", "MUJER"] else "masculino"
+        tmb, get_calorias = calcular_tmb_y_get(
+            peso_actual=datos_usuario["peso"],
+            altura_cm=datos_usuario["altura"],
+            edad=datos_usuario["edad"],
+            genero=genero_str,
+            actividad=datos_usuario["ocupacion"],
+            cadera_cm=datos_usuario["cadera"]
+        )
+        datos_usuario["tmb"] = tmb
+        datos_usuario["get"] = get_calorias
         
         _, pdf_buf = await procesar_informe_inicial(datos_usuario) if 'procesar_informe_inicial' in globals() else (None, None)
         
@@ -4522,16 +4568,17 @@ def cmd_nuevo_usuario(datos_usuario):
     mes_actual = datetime.now(ARG_TZ).strftime("%Y-%m")
     fecha_alta = datetime.now(ARG_TZ).strftime("%Y-%m-%d")
 
+    conn_u, cur_u = None, None
     try:
         conn_u, cur_u = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        
         try:
             cur_u.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "profesional_pendiente" TEXT;')
             conn_u.commit()
         except Exception:
             conn_u.rollback()
 
-        cur_u.execute('SELECT COUNT(*) FROM "Usuarios" WHERE "User ID" = %s', (str(user_id),))
+        uid_c = str(user_id).split('.')[0].strip()
+        cur_u.execute('SELECT COUNT(*) FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s', (uid_c, f"{uid_c}.0"))
         existe = cur_u.fetchone()[0] > 0
 
         if existe:
@@ -4539,38 +4586,56 @@ def cmd_nuevo_usuario(datos_usuario):
                 UPDATE "Usuarios" SET
                     "Nombre" = %s, "Estado" = %s, "Ultimo Mes Peso" = %s, "Notificaciones" = %s,
                     "Fecha Alta" = %s, "Sexo" = %s, "cumple" = %s, "profesional" = %s,
-                    "profesional_pendiente" = %s, "cintura_cm" = %s, "cuello_cm" = %s, 
+                    "profesional_pendiente" = %s, "cintura_cm" = %s, "cuello_cm" = %s,
                     "cadera_cm" = %s, "ritmo_preferido" = %s, "Idioma" = %s,
                     "pais" = %s, "ciudad" = %s, "zona_horaria" = %s
-                WHERE "User ID" = %s
+                WHERE TRIM(SPLIT_PART("User ID", '.', 1)) = %s OR "User ID" = %s
             """
-            valores_usr = (nombre, 0, mes_actual, "Si", fecha_alta, sexo, cumple, profesional, profesional_pendiente, cintura, cuello, cadera, ritmo, idioma, pais, ciudad, zona_horaria, str(user_id))
+            valores_usr = (nombre, "0", mes_actual, "Si", fecha_alta, sexo, cumple, profesional, profesional_pendiente, cintura, cuello, cadera, ritmo, idioma, pais, ciudad, zona_horaria, uid_c, f"{uid_c}.0")
         else:
             query_usr = """
                 INSERT INTO "Usuarios" ("User ID", "Nombre", "Estado", "Ultimo Mes Peso", "Notificaciones", "Fecha Alta", "Sexo", "cumple", "profesional", "profesional_pendiente", "cintura_cm", "cuello_cm", "cadera_cm", "ritmo_preferido", "Idioma", "pais", "ciudad", "zona_horaria")
                 VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """
-            valores_usr = (str(user_id), nombre, 0, mes_actual, "Si", fecha_alta, sexo, cumple, profesional, profesional_pendiente, cintura, cuello, cadera, ritmo, idioma, pais, ciudad, zona_horaria)
+            valores_usr = (uid_c, nombre, "0", mes_actual, "Si", fecha_alta, sexo, cumple, profesional, profesional_pendiente, cintura, cuello, cadera, ritmo, idioma, pais, ciudad, zona_horaria)
 
         cur_u.execute(query_usr, valores_usr)
         conn_u.commit()
-        cur_u.close()
-        conn_u.close()
+        limpiar_cache_traducciones()
     except Exception as e:
+        if conn_u:
+            try: conn_u.rollback()
+            except Exception: pass
         logger.error(f"Error alta tabla Usuarios: {e}")
+    finally:
+        if cur_u:
+            try: cur_u.close()
+            except Exception: pass
+        if conn_u:
+            try: conn_u.close()
+            except Exception: pass
 
+    conn_p, cur_p = None, None
     try:
         tabla_perfil = f"Perfil_{user_id}"
         conn_p, cur_p = _asegurar_tabla_y_conectar(tabla_perfil, tipo_tabla="perfil")
         cur_p.execute(f"""
-            INSERT INTO "{tabla_perfil}" ("EDAD", "PESO", "ALTURA", "GENERO", "ocupacion", "MES", "Fecha_Actualizacion", "Cumple")
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        """, (str(edad), peso, altura, sexo, ocupacion, mes_actual, fecha_alta, cumple))
+            INSERT INTO "{tabla_perfil}" ("EDAD", "PESO", "peso_actual", "ALTURA", "GENERO", "ocupacion", "MES", "Fecha_Actualizacion", "Cumple")
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """, (str(edad), peso, peso, altura, sexo, ocupacion, mes_actual, fecha_alta, cumple))
         conn_p.commit()
-        cur_p.close()
-        conn_p.close()
     except Exception as e:
+        if conn_p:
+            try: conn_p.rollback()
+            except Exception: pass
         logger.error(f"Error alta tabla Perfil: {e}")
+    finally:
+        if cur_p:
+            try: cur_p.close()
+            except Exception: pass
+        if conn_p:
+            try: conn_p.close()
+            except Exception: pass
         
 #                       INICIO                        COMANDOS PERFIL                           INICIO
 # ======================================================================================================================================
@@ -4707,13 +4772,17 @@ async def cmd_perfil(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ])
         markup = InlineKeyboardMarkup(keyboard)
 
-        m_env = await update.message.reply_text(txt_perfil.replace('\\n', '\n'), reply_markup=markup, parse_mode="Markdown")
-        context.user_data['last_menu_msg_id'] = m_env.message_id
+        target_msg = update.message or (update.callback_query.message if update.callback_query else None)
+        if target_msg:
+            m_env = await target_msg.reply_text(txt_perfil.replace('\\n', '\n'), reply_markup=markup, parse_mode="Markdown")
+            context.user_data['last_menu_msg_id'] = m_env.message_id
 
     except Exception as e:
         logger.error(f"Error al consultar perfil: {e}")
         txt_err_read = traducciones.get('09_perfil_error_lectura', "⚠️ Ocurrió un error al leer tu perfil: {e}").format(e=e)
-        await update.message.reply_text(txt_err_read, parse_mode="Markdown")
+        target_msg = update.message or (update.callback_query.message if update.callback_query else None)
+        if target_msg:
+            await target_msg.reply_text(txt_err_read, parse_mode="Markdown")
         
 async def cmd_cancelar_conversacion(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id if update.effective_chat else None
@@ -4747,14 +4816,22 @@ async def cmd_cancelar_conversacion(update: Update, context: ContextTypes.DEFAUL
     return ConversationHandler.END
     
 def actualizar_ritmo_usuario(user_id, nuevo_ritmo):
+    conn, cur = None, None
     try:
+        uid_c = str(user_id).split('.')[0].strip()
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        cur.execute('UPDATE "Usuarios" SET "ritmo_preferido" = %s WHERE "User ID" = %s', (str(nuevo_ritmo), str(user_id)))
+        cur.execute('UPDATE "Usuarios" SET "ritmo_preferido" = %s WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s', (str(nuevo_ritmo), uid_c, f"{uid_c}.0"))
         conn.commit()
-        cur.close()
-        conn.close()
     except Exception as e:
         logger.error(f"Error al actualizar ritmo para {user_id}: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
 
 def actualizar_idioma_usuario(user_id, nuevo_idioma):
     conn, cur = None, None
@@ -4970,6 +5047,7 @@ async def mostrar_resumen_presion_mes(query_or_update, user_id, mes_str):
         [InlineKeyboardButton(btn_texto, callback_data=f"descargar_pdf_presion_{mes_str}")]
     ])
 
+    txt = re.sub(r'`([^`]+)`', r'<code>\1</code>', txt)
     if hasattr(query_or_update, 'edit_message_text'):
         await query_or_update.edit_message_text(txt, reply_markup=keyboard, parse_mode="HTML")
     else:
@@ -5077,11 +5155,11 @@ def generar_pdf_presion_bytes(mes_str, df_p_mes, user_id):
             nota = str(r.get('Nota', '')).strip()
 
             table_data.append([
-                Paragraph(fecha_hora, body_style),
+                Paragraph(html.escape(fecha_hora), body_style),
                 Paragraph(f"{alta:.0f}", body_style),
                 Paragraph(f"{baja:.0f}", body_style),
                 Paragraph(f"{pulso:.0f}" if pulso > 0 else "-", body_style),
-                Paragraph(nota, body_style)
+                Paragraph(html.escape(nota), body_style)
             ])
 
         t = Table(table_data, colWidths=[120, 70, 70, 70, 220])
@@ -5177,9 +5255,7 @@ async def cmd_presion_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         await mostrar_resumen_presion_mes(update, user_id, raw_text)
         return
 
-    parts = [p.strip() for p in raw_text.replace('/', ',').split(',') if p.strip()]
-    if len(parts) == 1:
-        parts = [p.strip() for p in raw_text.split(' ') if p.strip()]
+    parts = [p.strip() for p in re.split(r'[,/\s]+', raw_text) if p.strip()]
 
     numeros = []
     texto_nota = []
@@ -5200,6 +5276,14 @@ async def cmd_presion_handler(update: Update, context: ContextTypes.DEFAULT_TYPE
         baja = numeros[1]
         pulsaciones = numeros[2] if len(numeros) > 2 else None
         nota = " ".join(texto_nota).strip()
+
+        if not (70 <= alta <= 250) or not (40 <= baja <= 150) or (pulsaciones is not None and not (30 <= pulsaciones <= 220)):
+            txt_rango = traducciones.get(
+                '09_presi_foto_err_rango',
+                "⚠️ **Lectura de presión atípica o errónea**\n\nLos valores ingresados (`{alta:.0f}/{baja:.0f} mmHg`) están fuera de los rangos biológicos lógicos (Alta: 70-250, Baja: 40-150, Pulso: 30-220)."
+            ).format(alta=alta, baja=baja).replace('\\n', '\n')
+            await update.message.reply_text(txt_rango, parse_mode="Markdown")
+            return
 
         await asyncio.to_thread(guardar_presion_db, user_id, alta, baja, pulsaciones, nota)
 

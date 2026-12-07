@@ -1,9 +1,6 @@
 import re
-from flask import render_template_string, request, jsonify, send_from_directory
-import os
+from flask import render_template_string, request, jsonify
 import json
-import logging
-import google.generativeai as genai
 import time
 import requests
 
@@ -216,6 +213,9 @@ HTML_CALCULADORA_RECETAS = """
             background: #f8fafc; color: var(--text-main); font-weight: 600; cursor: pointer; transition: all 0.2s;
         }
         .modo-btn.active-modo { background: var(--primary); color: white; border-color: var(--primary); }
+        body.modo-solo-calculadora header,
+        body.modo-solo-calculadora footer { display: none !important; }
+        body.modo-solo-calculadora .content-wrapper { margin: 8px auto; padding: 12px; width: 98%; }
         @media (max-width: 768px) and (orientation: portrait) {
             .aviso-horizontal { display: block; }
         }
@@ -507,7 +507,6 @@ HTML_CALCULADORA_RECETAS = """
                 </div>
 
                 <button class="btn-save" onclick="guardarEnGoogleSheets()"><span data-var="02_btn_guardar">💾 Guardar Directamente en Planilla</span></button>
-                <button class="btn-copy" onclick="copiarFilaExcel()"><span data-var="02_btn_copiar">📋 Copiar Fila para Excel</span></button>
             </div>
         </div>
     </div>
@@ -701,7 +700,8 @@ HTML_CALCULADORA_RECETAS = """
         inicializarIdiomaWeb();
         // registrarEstadisticaWeb();
         inicializarModoCalculadora();
-        if (window.location.hash === '#calculadora') {
+        if (currentUserId) {
+            document.body.classList.add('modo-solo-calculadora');
             showSection('calculadora');
         }
     });
@@ -900,8 +900,9 @@ HTML_CALCULADORA_RECETAS = """
 
         itemsDesglosadosGlobal.forEach((item, index) => {
             const tr = document.createElement('tr');
+            const alimEsc = String(item.alimento || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
             tr.innerHTML = `
-                <td style="text-align:left;"><input type="text" class="editable-cell" value="${item.alimento || ''}" onchange="actualizarItem(${index}, 'alimento', this.value)"></td>
+                <td style="text-align:left;"><input type="text" class="editable-cell" value="${alimEsc}" onchange="actualizarItem(${index}, 'alimento', this.value)"></td>
                 <td><input type="number" step="any" class="editable-cell" value="${item.peso || 0}" onchange="actualizarItem(${index}, 'peso', this.value)"></td>
                 <td><input type="number" step="any" class="editable-cell" value="${item.calorias || 0}" onchange="actualizarItem(${index}, 'calorias', this.value)"></td>
                 <td><input type="number" step="any" class="editable-cell" value="${item.proteinas || 0}" onchange="actualizarItem(${index}, 'proteinas', this.value)"></td>
@@ -961,6 +962,11 @@ async function guardarEnGoogleSheets() {
             fibras: parseFloat(document.getElementById('totFibr').innerText)
         };
 
+        if (!filaTotalConsolidada.nombre || !filaTotalConsolidada.descripcion) {
+            Swal.fire({ icon: 'info', title: t('02_title_vacios', 'Campos Vacíos'), text: t('02_err_campos_manual', "Por favor completa el código y la descripción antes de guardar.") });
+            return;
+        }
+
         try {
             const response = await fetch('/api/guardar-comida', {
                 method: 'POST',
@@ -980,7 +986,12 @@ async function guardarEnGoogleSheets() {
                     document.getElementById('codigo').value = res.codigo_guardado;
                 }
 
-                Swal.fire({ icon: 'success', title: t('02_title_guardado', 'Guardado'), text: t('02_msg_exito_guardar', "¡Éxito!") + " " + (res.message || "") });
+                await Swal.fire({ icon: 'success', title: t('02_title_guardado', 'Guardado'), text: t('02_msg_exito_guardar', "¡Éxito!") + " " + (res.message || ""), timer: 1400, showConfirmButton: false });
+                if (window.Telegram && window.Telegram.WebApp && window.Telegram.WebApp.close) {
+                    window.Telegram.WebApp.close();
+                }
+                window.close();
+                setTimeout(() => { window.location.href = 'about:blank'; }, 300);
             } else {
                 Swal.fire({ icon: 'error', title: t('02_title_error', 'Error'), text: t('02_err_guardar', "Error al guardar:") + " " + (res.error || "") });
             }
@@ -989,27 +1000,6 @@ async function guardarEnGoogleSheets() {
         }
     }
 
-    function copiarFilaExcel() {
-        const codigo = document.getElementById('codigo').value.trim();
-        const descripcion = document.getElementById('descripcion').value.trim();
-        const celdas = [
-            codigo,
-            descripcion,
-            document.getElementById('totPeso').innerText,
-            document.getElementById('totCal').innerText,
-            document.getElementById('totProt').innerText,
-            document.getElementById('totGras').innerText,
-            document.getElementById('totCarb').innerText,
-            document.getElementById('totFibr').innerText
-        ];
-        const textoCopiable = celdas.join('\\t');
-
-        navigator.clipboard.writeText(textoCopiable).then(() => {
-            Swal.fire({ icon: 'success', title: t('02_title_copiado', 'Copiado'), text: t('02_msg_copiado', "¡Fila total copiada! Podés pegarla en tu Excel con Ctrl + V.") });
-        }).catch(err => {
-            Swal.fire({ icon: 'error', title: t('02_title_error', 'Error'), text: t('02_err_copiar', "Error al copiar al portapapeles.") });
-        });
-    }
 </script>
 </body>
 </html>
@@ -1206,9 +1196,11 @@ def vista_terminos():
 
 @app.route('/api/guardar-terminos', methods=['POST'])
 def api_guardar_terminos():
+    conn, cur = None, None
     try:
-        data = request.json or {}
-        user_id = data.get('user_id')
+        data = request.get_json(silent=True) or {}
+        token = data.get('token')
+        user_id = validar_token_y_obtener_usuario(token)
         pais = data.get('pais', 'Desconocido')
         ciudad = data.get('ciudad', 'Desconocida')
         zona_horaria = data.get('zona_horaria', 'America/Argentina/Buenos_Aires')
@@ -1217,48 +1209,35 @@ def api_guardar_terminos():
         traducciones = obtener_traducciones_db(lang) or {}
 
         if not user_id:
-            err_msg = traducciones.get("02_api_err_falta_id", "Falta user_id")
-            return jsonify({"error": err_msg}), 400
+            err_msg = traducciones.get("02_api_err_sesion_expirada", "Sesión expirada o inválida.")
+            return jsonify({"error": err_msg}), 403
 
-        try:
-            conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-            cur.execute("""
-                UPDATE "Usuarios" 
-                SET "pais" = %s, "ciudad" = %s, "zona_horaria" = %s 
-                WHERE "User ID" = %s
-            """, (pais, ciudad, zona_horaria, str(user_id)))
-            conn.commit()
-            cur.close()
-            conn.close()
-        except Exception as db_err:
-            logger.error(f"Error actualizando país/zona horaria en DB para {user_id}: {db_err}")
-            try:
-                conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-                cur.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "pais" TEXT;')
-                cur.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "ciudad" TEXT;')
-                cur.execute('ALTER TABLE "Usuarios" ADD COLUMN IF NOT EXISTS "zona_horaria" TEXT;')
-                conn.commit()
-                cur.execute("""
-                    UPDATE "Usuarios" 
-                    SET "pais" = %s, "ciudad" = %s, "zona_horaria" = %s 
-                    WHERE "User ID" = %s
-                """, (pais, ciudad, zona_horaria, str(user_id)))
-                conn.commit()
-                cur.close()
-                conn.close()
-            except Exception as inner_err:
-                logger.error(f"Error crítico al alterar tabla y guardar datos de alta: {inner_err}")
+        conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+        cur.execute("""
+            UPDATE "Usuarios"
+            SET "pais" = %s, "ciudad" = %s, "zona_horaria" = %s
+            WHERE TRIM(SPLIT_PART("User ID", '.', 1)) = %s OR "User ID" = %s
+        """, (pais, ciudad, zona_horaria, str(user_id), f"{user_id}.0"))
+        conn.commit()
 
         ok_msg = traducciones.get("02_api_msg_terminos_ok", "Términos guardados y ubicación registrada correctamente.")
         return jsonify({"message": ok_msg}), 200
     except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
         logger.error(f"Error en api_guardar_terminos: {e}", exc_info=True)
         return jsonify({"error": str(e)}), 500
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
         
 #              FINAL                                   PÁGINA DE TÉRMINOS Y ALTA (WEB APP TRADUCIBLE)                   FINAL
 # =====================================================================================================================================
-
-import time
 
 def validar_token_y_obtener_usuario(token):
     """Busca el token en la BD y verifica que no esté vencido. Devuelve el user_id o None."""
@@ -1292,7 +1271,7 @@ def vista_calculadora():
     
     # Renderizamos la plantilla (si user_id es None, Jinja ocultará la calculadora sola)
     ia_disponible = consultar_disponibilidad_ia_texto(user_id) if user_id else False
-    return render_template_string(HTML_CALCULADORA_RECETAS, user_id=user_id, token_seguro=token, ia_disponible=ia_disponible)
+    return render_template_string(HTML_CALCULADORA_RECETAS, user_id=(user_id or ""), token_seguro=token, ia_disponible=ia_disponible)
     
 
 
@@ -1381,30 +1360,31 @@ def api_usuario_idioma():
 @app.route('/api/calcular-receta', methods=['POST'])
 def api_calcular_receta():
     try:
-        data = request.json
+        data = request.get_json(silent=True) or {}
         token = data.get("token")
         lang = data.get("lang", "es")
         traducciones = obtener_traducciones_db(lang) or {}
-        
+
         user_id = validar_token_y_obtener_usuario(token)
         if not user_id:
             return jsonify({"error": traducciones.get("02_api_err_sesion_expirada", "Sesión expirada o inválida. Generá un nuevo link desde Telegram.")}), 403
-            
+
+        codigo = (data.get("codigo") or "").strip()
+        descripcion = (data.get("descripcion") or "").strip()
+        receta = (data.get("receta") or "").strip()
+        lineas_ing = [l for l in receta.splitlines() if l.strip()]
+        if not receta or len(lineas_ing) > 15 or len(receta) > 1200:
+            return jsonify({"error": traducciones.get("02_api_err_max_ingredientes", "Máximo 15 ingredientes por receta. Agrupá o resumí los condimentos.")}), 400
+
         permitido, msg_limite = verificar_limite_diario_ia(user_id, tipo="texto")
         if not permitido:
             return jsonify({"error": msg_limite.replace("**", "").replace("`", "")}), 429
 
-        codigo = data.get("codigo")
-        descripcion = data.get("descripcion")
-        receta = (data.get("receta") or "").strip()
-        lineas_ing = [l for l in receta.splitlines() if l.strip()]
-        if len(lineas_ing) > 15 or len(receta) > 1200:
-            return jsonify({"error": traducciones.get("02_api_err_max_ingredientes", "Máximo 15 ingredientes por receta. Agrupá o resumí los condimentos.")}), 400
         tipo_calculo = data.get("tipoCalculo")
-        porciones = int(data.get("porciones", 1))
-        lang = data.get("lang", "es")
-        
-        traducciones = obtener_traducciones_db(lang) or {}
+        try:
+            porciones = max(1, int(data.get("porciones") or 1))
+        except (TypeError, ValueError):
+            porciones = 1
 
         if not API_KEY_GROQ and not API_KEY_ROUTER:
             logger.error("❌ Ni GROQ_API_KEY ni OPEN_ROUTER_API_KEY están configuradas en el servidor.")
@@ -1492,14 +1472,14 @@ def api_calcular_receta():
         if tipo_calculo == "porciones" and porciones > 1:
             for item in items:
                 for k in ["peso", "calorias", "proteinas", "grasas", "carbohidratos", "fibras"]:
-                    item[k] = round(float(item.get(k, 0)) / porciones, 2)
+                    item[k] = round(float(item.get(k) or 0) / porciones, 2)
         elif tipo_calculo == "gramos":
-            total_peso = sum(float(i.get("peso", 0)) for i in items)
+            total_peso = sum(float(i.get("peso") or 0) for i in items)
             if total_peso > 0:
                 factor = 100.0 / total_peso
                 for item in items:
                     for k in ["peso", "calorias", "proteinas", "grasas", "carbohidratos", "fibras"]:
-                        item[k] = round(float(item.get(k, 0)) * factor, 2)
+                        item[k] = round(float(item.get(k) or 0) * factor, 2)
 
         return jsonify({"nombre": codigo, "descripcion": descripcion, "items": items}), 200
 
@@ -1512,13 +1492,13 @@ def api_calcular_receta():
 @app.route('/api/guardar-comida', methods=['POST'])
 def api_guardar_comida():
     try:
-        data = request.json
+        data = request.get_json(silent=True) or {}
         token = data.get("token")
         fila = data.get('fila')
-        
+
         # Validación estricta mediante token
         user_id = validar_token_y_obtener_usuario(token)
-        if not user_id or not fila:
+        if not user_id or not isinstance(fila, dict) or not str(fila.get("nombre") or fila.get("Nombre") or "").strip():
             trad_err = obtener_traducciones_db(data.get("lang", "es")) or {}
             return jsonify({"error": trad_err.get("02_api_err_sesion_datos", "Sesión expirada o faltan datos de la receta.")}), 403
 

@@ -233,7 +233,7 @@ def _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="comida"):
                     id SERIAL PRIMARY KEY,
                     "User ID" TEXT UNIQUE,
                     "Nombre" TEXT,
-                    "Estado" INTEGER,
+                    "Estado" TEXT,
                     "Ultimo Mes Peso" TEXT,
                     "Notificaciones" TEXT,
                     "Fecha Alta" TEXT,
@@ -256,7 +256,8 @@ def _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="comida"):
                     "expiracion_token" DOUBLE PRECISION,
                     "pais" TEXT,
                     "ciudad" TEXT,
-                    "zona_horaria" TEXT
+                    "zona_horaria" TEXT,
+                    "manualdescargado" TEXT
                 );
             """)
         elif tipo_tabla == "categorias_comida":
@@ -291,7 +292,9 @@ def _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="comida"):
                     "descripcion" TEXT,
                     "estrellas" INTEGER,
                     "meses" INTEGER DEFAULT 1,
-                    "activo" BOOLEAN DEFAULT TRUE
+                    "activo" BOOLEAN DEFAULT TRUE,
+                    "fotos_diarias" INTEGER DEFAULT 10,
+                    "textos_diarios" INTEGER DEFAULT 20
                 );
             """)
         elif tipo_tabla == "uso_ia":
@@ -597,11 +600,12 @@ def _core_guardar_usuario_db(user_id, campos_a_actualizar: dict):
 
 def obtener_valores_clinicos_profesional(user_id, mes_str):
     """Consulta la tabla Valores_Clinicos_Profesional en Supabase para un usuario y mes específico."""
+    conn, cur = None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Valores_Clinicos_Profesional", tipo_tabla="valores_clinicos")
         query = """
-            SELECT tmb, get, peso_etapa, calorias_min, calorias_max, 
-                   proteinas_min, proteinas_max, hidratos_min, hidratos_max, 
+            SELECT tmb, get, peso_etapa, calorias_min, calorias_max,
+                   proteinas_min, proteinas_max, hidratos_min, hidratos_max,
                    grasas_min, grasas_max, fibras_min
             FROM "Valores_Clinicos_Profesional"
             WHERE "user_id" = %s AND "mes" = %s
@@ -609,9 +613,6 @@ def obtener_valores_clinicos_profesional(user_id, mes_str):
         """
         cur.execute(query, (str(user_id).strip(), str(mes_str).strip()))
         fila = cur.fetchone()
-        cur.close()
-        conn.close()
-
         if fila:
             return {
                 "tmb": float(fila[0] or 0),
@@ -629,7 +630,13 @@ def obtener_valores_clinicos_profesional(user_id, mes_str):
             }
     except Exception as e:
         logger.error(f"Error obteniendo valores clínicos del profesional para {user_id}: {e}")
-    
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
     return None
     
 def obtener_datos_usuario(user_id):
@@ -993,19 +1000,17 @@ def _garantizar_fila_mes_actual(user_id: int, ahora_dt) -> bool:
             except: pass
                             
 def obtener_todos_usuarios() -> list:
+    conn, cur = None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
         query = """
-            SELECT "User ID", "Nombre", "Estado", "Ultimo Mes Peso", "Notificaciones", 
-                   "Fecha Alta", "Sexo", "cumple", "profesional", "reloj_actualizado_mes", 
+            SELECT "User ID", "Nombre", "Estado", "Ultimo Mes Peso", "Notificaciones",
+                   "Fecha Alta", "Sexo", "cumple", "profesional", "reloj_actualizado_mes",
                    "Idioma", "cintura_cm", "cuello_cm", "ritmo_preferido"
             FROM "Usuarios"
         """
         cur.execute(query)
         filas = cur.fetchall()
-        cur.close()
-        conn.close()
-
         records = []
         for fila in filas:
             records.append({
@@ -1028,6 +1033,13 @@ def obtener_todos_usuarios() -> list:
     except Exception as e:
         logger.error(f"Error al obtener usuarios de Supabase: {e}")
         return []
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
         
 def obtener_registros_usuario(user_id: str) -> list:
     conn = None
@@ -1315,7 +1327,7 @@ def guardar_comida_precargada_db(user_id, fila):
     except Exception as e:
         if conn: conn.rollback()
         logger.error(f"Error al grabar Comida Precargada en Supabase (Comidas_{user_id}): {e}")
-        return str(codigo_original)
+        raise
     finally:
         if cur:
             try: cur.close()
@@ -1417,6 +1429,7 @@ def es_administrador(user_id) -> bool:
 
 # --- INICIO CONTROL DE LÍMITE DIARIO DE IA Y AVISO AL ADMIN ---
 _CONTADOR_DIARIO_IA = {}
+_ALERTAS_ABUSO_HOY = set()
 
 def notificar_abuso_admin(user_id, motivo: str):
     """Envía una alerta silenciosa al Telegram del Administrador cuando un usuario supera un límite."""
@@ -1426,16 +1439,22 @@ def notificar_abuso_admin(user_id, motivo: str):
         uid = str(user_id).strip()
         # Intentamos obtener el nombre para que el aviso sea más claro
         nombre_usr = "Desconocido"
+        conn_a, cur_a = None, None
         try:
-            conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-            cur.execute('SELECT "Nombre" FROM "Usuarios" WHERE "User ID" = %s', (uid,))
-            fila = cur.fetchone()
-            cur.close()
-            conn.close()
+            conn_a, cur_a = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
+            cur_a.execute('SELECT "Nombre" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid, f"{uid}.0"))
+            fila = cur_a.fetchone()
             if fila and fila[0]:
                 nombre_usr = str(fila[0]).strip()
         except Exception:
             pass
+        finally:
+            if cur_a:
+                try: cur_a.close()
+                except Exception: pass
+            if conn_a:
+                try: conn_a.close()
+                except Exception: pass
 
         ahora_str = obtener_ahora_arg().strftime("%Y-%m-%d %H:%M")
         texto_alerta = (
@@ -1480,7 +1499,7 @@ def verificar_limite_diario_ia(user_id, tipo="texto") -> tuple[bool, str]:
         
  
         # 1. Obtener el plan activo del usuario
-        cur.execute('SELECT "plan_activo" FROM "Usuarios" WHERE "User ID" = %s', (uid,))
+        cur.execute('SELECT "plan_activo" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid, f"{uid}.0"))
         fila_plan = cur.fetchone()
         plan_raw = str(fila_plan[0]).strip().lower() if fila_plan and fila_plan[0] else "basico_1m"
 
@@ -1533,7 +1552,9 @@ def verificar_limite_diario_ia(user_id, tipo="texto") -> tuple[bool, str]:
         # 5. Evaluar límite e incrementar contador en Supabase
         if tipo == "foto":
             if fotos_usadas >= limite_fotos:
-                if fotos_usadas == limite_fotos: # Solo notifica 1 vez para no spamear al Admin
+                clave_alerta = (uid, hoy_str, "foto")
+                if clave_alerta not in _ALERTAS_ABUSO_HOY:
+                    _ALERTAS_ABUSO_HOY.add(clave_alerta)
                     notificar_abuso_admin(uid, f"Límite diario FOTOS ({plan_activo}) alcanzado: {limite_fotos}/{limite_fotos}")
                 msg = traducciones.get(
                     "06_bot_limite_fotos_diario",
@@ -1545,7 +1566,9 @@ def verificar_limite_diario_ia(user_id, tipo="texto") -> tuple[bool, str]:
             
         else:
             if textos_usados >= limite_textos:
-                if textos_usados == limite_textos:
+                clave_alerta = (uid, hoy_str, "texto")
+                if clave_alerta not in _ALERTAS_ABUSO_HOY:
+                    _ALERTAS_ABUSO_HOY.add(clave_alerta)
                     notificar_abuso_admin(uid, f"Límite diario TEXTO ({plan_activo}) alcanzado: {limite_textos}/{limite_textos}")
                 msg = traducciones.get(
                     "06_bot_limite_texto_diario",
@@ -1578,9 +1601,14 @@ def consultar_disponibilidad_ia_texto(user_id) -> bool:
     conn, cur = None, None
     try:
         conn, cur = _asegurar_tabla_y_conectar("Uso_IA_Diario", tipo_tabla="uso_ia")
-        cur.execute('SELECT "plan_activo" FROM "Usuarios" WHERE "User ID" = %s', (uid,))
+        cur.execute('SELECT "plan_activo", "Estado" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid, f"{uid}.0"))
         fila_plan = cur.fetchone()
-        plan_raw = str(fila_plan[0]).strip().lower() if fila_plan and fila_plan[0] else "basico_1m"
+        if not fila_plan:
+            return False
+        est_raw = str(fila_plan[1] if fila_plan[1] is not None else "0").strip().lower()
+        if est_raw in ("3", "baja", "suspendido"):
+            return False
+        plan_raw = str(fila_plan[0]).strip().lower() if fila_plan[0] else "basico_1m"
         if any(k in plan_raw for k in ["free", "manual", "sin_ia", "sinia"]):
             return False
         limite_textos = None
@@ -1798,8 +1826,11 @@ def calcular_metricas_mensuales(df_mes, perfil_dict, user_id=None, mes_str=None)
             if valores_prof.get("peso_etapa", 0) > 0:
                 peso_referencia = float(valores_prof.get("peso_etapa"))
 
+    act_min_calc, act_max_calc = calcular_rango_actividad_fisica(float(peso_actual), float(peso_referencia))
     return {
         "dias_registrados": dias_registrados,
+        "act_min": act_min_calc,
+        "act_max": act_max_calc,
         "prom_cal": prom_cal,
         "prom_quem": int(round(prom_quem)),
         "prom_bal_neto": int(round(prom_bal_neto)),
@@ -1903,13 +1934,14 @@ def _obtener_biometria_encapsulada(sexo_arg=None, altura_arg=None, peso_arg=None
     if not uid:
         return datos
 
+    conn, cur = None, None
     try:
         conn = _obtener_conexion_db()
         cur = conn.cursor()
 
         cur.execute(
-            'SELECT "cintura_cm", "cuello_cm", "cadera_cm", "Sexo", "cumple" FROM "Usuarios" WHERE "User ID" = %s LIMIT 1',
-            (str(uid),)
+            'SELECT "cintura_cm", "cuello_cm", "cadera_cm", "Sexo", "cumple" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1',
+            (str(uid), f"{uid}.0")
         )
         fila_u = cur.fetchone()
         if fila_u:
@@ -1946,10 +1978,15 @@ def _obtener_biometria_encapsulada(sexo_arg=None, altura_arg=None, peso_arg=None
                     if not sexo_arg and fila_p[3]:
                         datos["sexo"] = str(fila_p[3]).strip()
 
-        cur.close()
-        conn.close()
     except Exception as e:
         logger.error(f"Error en _obtener_biometria_encapsulada para {uid}: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
 
     return datos
     
@@ -2337,6 +2374,7 @@ async def _validar_peso_mes_actual(update: Update = None, context: ContextTypes.
         return True
 
     # 3. Si aún no figura validado este mes, verificamos en Perfil_<uid> si en el mes anterior se cargó peso después del día 24
+    conn, cur, conn_u, cur_u = None, None, None, None
     try:
         tabla_nombre = f"Perfil_{uid}"
         conn, cur = _asegurar_tabla_y_conectar(tabla_nombre, tipo_tabla="perfil")
@@ -2408,6 +2446,11 @@ async def _validar_peso_mes_actual(update: Update = None, context: ContextTypes.
                 return True
     except Exception as e_post24:
         logger.error(f"Error verificando peso post-día 24 para {uid}: {e_post24}")
+    finally:
+        for _c in (cur, conn, cur_u, conn_u):
+            if _c:
+                try: _c.close()
+                except Exception: pass
 
     # 4. Si no hay peso en el mes actual ni posterior al día 24 del mes pasado, solicitar el peso al usuario
     lang = obtener_idioma_usuario(uid) or 'es'
@@ -2538,7 +2581,7 @@ def generar_pdf_resumen_bytes(mes_str, df_mes, df_presion, perfil, tmb_val, user
 
     story = [
         Paragraph(f"<b>{t_titulo_tmpl.format(mes_str=mes_str)}</b>", title_style),
-        Paragraph(t_usr_tmpl.format(user_id=user_id), body_style),
+        Paragraph(re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", t_usr_tmpl.format(user_id=user_id)), body_style),
         HRFlowable(width="100%", thickness=1, color=colors.HexColor('#2563EB'), spaceAfter=6)
     ]
 
@@ -2713,7 +2756,7 @@ async def procesar_y_enviar_informe_mensual(context, user_id: int, chat_destino:
         df_datos = await asyncio.to_thread(obtener_datos_usuario, user_id) 
         if df_datos.empty or 'Fecha' not in df_datos.columns:
             msg_nodata = traducciones.get("08_sup_inf_no_registros", "⚠️ No hay suficientes registros para generar el reporte.")
-            await context.bot.send_message(chat_id=user_id, text=msg_nodata)
+            await context.bot.send_message(chat_id=chat_destino, text=msg_nodata)
             return False
 
         df_datos['Fecha_dt'] = pd.to_datetime(df_datos['Fecha'], errors='coerce').dt.tz_localize(None).dt.normalize()
@@ -2747,7 +2790,7 @@ async def procesar_y_enviar_informe_mensual(context, user_id: int, chat_destino:
         if df_filtrado.empty:
             msg_template = traducciones.get("08_sup_inf_sin_registros_periodo", "⚠️ No se encontraron registros cerrados para el período {etiqueta_periodo}.")
             msg_closed = msg_template.format(etiqueta_periodo=etiqueta_periodo)
-            await context.bot.send_message(chat_id=user_id, text=msg_closed)
+            await context.bot.send_message(chat_id=chat_destino, text=msg_closed)
             return False
 
         perfil = obtener_perfil_usuario(user_id, mes_target=mes_target) or {}
@@ -2781,15 +2824,23 @@ async def procesar_y_enviar_informe_mensual(context, user_id: int, chat_destino:
         prof_asignado = str(perfil.get("profesional", "")).strip() if isinstance(perfil, dict) else ""
         if not prof_asignado:
             # Intentar buscar el profesional desde la tabla de usuarios
+            conn_u, cur_u = None, None
             try:
+                uid_c = str(user_id).split('.')[0].strip()
                 conn_u, cur_u = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-                cur_u.execute('SELECT "profesional" FROM "Usuarios" WHERE "User ID" = %s', (str(user_id),))
+                cur_u.execute('SELECT "profesional" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid_c, f"{uid_c}.0"))
                 fila_prof = cur_u.fetchone()
-                cur_u.close(); conn_u.close()
                 if fila_prof and fila_prof[0]:
                     prof_asignado = str(fila_prof[0]).split('.')[0].strip()
             except Exception:
                 pass
+            finally:
+                if cur_u:
+                    try: cur_u.close()
+                    except Exception: pass
+                if conn_u:
+                    try: conn_u.close()
+                    except Exception: pass
 
         if prof_asignado and prof_asignado != "123456789":
             try:
@@ -2917,7 +2968,29 @@ def requiere_registro(func):
             return await func(update, context, *args, **kwargs)
 
         tiempo_actual = time_mod.time()
-        if update.message and not es_administrador(update.effective_user.id):
+        ultimo_acceso = context.user_data.get('ultimo_acceso', tiempo_actual)
+
+        estados_staff = [
+            'campo_clinico_a_editar', 'esperando_texto_nota_para', 'esperando_nota_informe_para',
+            'esperando_usuario_saldo', 'esperando_estrellas_saldo_para'
+        ]
+        estados_pendientes = [
+            'awaiting_edit_item_val', 'editing_item_idx', 'awaiting_custom_date',
+            'awaiting_del_custom_date', 'awaiting_diario_custom_date',
+            'awaiting_presion_nota', 'pending_presion_foto', 'msg_solicitud_perfil_id',
+            'awaiting_edit_perfil_peso', 'awaiting_edit_perfil_altura', 'awaiting_edit_perfil_cintura',
+            'awaiting_edit_perfil_cuello', 'awaiting_edit_perfil_cadera', 'awaiting_edit_perfil_nombre',
+            'awaiting_edit_perfil_edad', 'awaiting_edit_perfil_sexo', 'awaiting_edit_perfil_actividad',
+            'awaiting_edit_perfil_objetivo', 'awaiting_edit_perfil_ritmo', 'awaiting_edit_perfil_idioma',
+            'awaiting_edit_perfil_prof', 'msg_solicitud_edit_id', 'pending_items',
+            'esperando_consulta_ayuda', 'act_manual_step', 'act_manual_data', 'msg_act_manual_id',
+            'awaiting_barcode_input', 'msg_solicitud_barcode_id', 'awaiting_activity_text', 'awaiting_activity_voice'
+        ] + estados_staff
+
+        tenia_algo_pendiente = any(key in context.user_data for key in estados_pendientes)
+        es_flujo_staff = (func.__name__ == "handle_message" and any(context.user_data.get(k) for k in estados_staff))
+
+        if update.message and not es_administrador(update.effective_user.id) and not tenia_algo_pendiente:
             ultimo_msg_ts = context.user_data.get('ultimo_msg_ts', 0)
             restante = 10 - (tiempo_actual - ultimo_msg_ts)
             if restante > 0:
@@ -2930,23 +3003,6 @@ def requiere_registro(func):
                 await update.message.reply_text(_msg_rl, parse_mode="Markdown")
                 return
             context.user_data['ultimo_msg_ts'] = tiempo_actual
-        ultimo_acceso = context.user_data.get('ultimo_acceso', tiempo_actual)
-        
-        estados_pendientes = [
-            'awaiting_edit_item_val', 'editing_item_idx', 'awaiting_custom_date',
-            'awaiting_del_custom_date', 'awaiting_diario_custom_date',
-            'awaiting_presion_nota', 'pending_presion_foto', 'msg_solicitud_perfil_id',
-            'awaiting_edit_perfil_peso', 'awaiting_edit_perfil_altura', 'awaiting_edit_perfil_cintura',
-            'awaiting_edit_perfil_cuello', 'awaiting_edit_perfil_cadera', 'awaiting_edit_perfil_nombre',
-            'awaiting_edit_perfil_edad', 'awaiting_edit_perfil_sexo', 'awaiting_edit_perfil_actividad',
-            'awaiting_edit_perfil_objetivo', 'awaiting_edit_perfil_ritmo', 'awaiting_edit_perfil_idioma',
-            'awaiting_edit_perfil_prof', 'msg_solicitud_edit_id', 'pending_items',
-            'esperando_consulta_ayuda', 'act_manual_step', 'act_manual_data', 'msg_act_manual_id',
-            'awaiting_barcode_input', 'msg_solicitud_barcode_id', 'awaiting_activity_text', 'awaiting_activity_voice',
-            'esperando_usuario_saldo', 'esperando_estrellas_saldo_para'
-        ]
-        
-        tenia_algo_pendiente = any(key in context.user_data for key in estados_pendientes)         
 
         if tenia_algo_pendiente and (tiempo_actual - ultimo_acceso > 180):
             msg_zombie = context.user_data.get('last_menu_msg_id') or context.user_data.get('msg_act_manual_id') or context.user_data.get('msg_solicitud_edit_id') or context.user_data.get('msg_solicitud_perfil_id')
@@ -2957,7 +3013,7 @@ def requiere_registro(func):
             for key in estados_pendientes:
                 context.user_data.pop(key, None)
             context.user_data.pop('last_menu_msg_id', None)
-            
+
             _lang_to = obtener_idioma_usuario(update.effective_user.id) if update.effective_user else "es"
             _trad_to = obtener_traducciones_db(_lang_to or "es") or {}
             msg_timeout = _trad_to.get(
@@ -2968,8 +3024,14 @@ def requiere_registro(func):
                 await update.callback_query.answer(msg_timeout, show_alert=True)
             elif update.message:
                 await update.message.reply_text(msg_timeout, parse_mode="Markdown")
-                
+
             context.user_data['ultimo_acceso'] = tiempo_actual
+            return
+
+        context.user_data['ultimo_acceso'] = tiempo_actual
+
+        if es_flujo_staff:
+            return await func(update, context, *args, **kwargs)
             return
             
         context.user_data['ultimo_acceso'] = tiempo_actual
@@ -3092,7 +3154,8 @@ def _llamar_openrouter_sync(modelo: str, system_prompt: str, prompt_usuario: str
                 if transcripcion_previa:
                     prompt_usuario = f"Transcripción exacta del audio del usuario: '{transcripcion_previa}'. Procesá esta solicitud respetando el JSON requerido."
                     audio_bytes = None
-                    modelo = ROUTER_TEXTO
+                    if modelo == ROUTER_AUDIO:
+                        modelo = ROUTER_TEXTO
         except Exception as e_wh:
             logger.warning(f"Whisper previo para OpenRouter falló, enviando audio directo: {e_wh}")
 
@@ -3180,28 +3243,36 @@ async def ejecutar_consulta_ia(
 
   
 def obtener_nombre_lenguaje_ia(user_id=None):
-    # Obtiene el nombre completo del lenguaje para la IA desde la tabla Usuarios.
     if not user_id:
         return "Español"
+    conn, cur = None, None
     try:
+        uid_c = str(user_id).split('.')[0].strip()
         conn, cur = _asegurar_tabla_y_conectar("Usuarios", tipo_tabla="usuarios")
-        cur.execute('SELECT "Idioma" FROM "Usuarios" WHERE "User ID" = %s', (str(user_id),))
+        cur.execute('SELECT "Idioma" FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s LIMIT 1', (uid_c, f"{uid_c}.0"))
         row = cur.fetchone()
-        cur.close()
-        conn.close()
         if row and row[0]:
             return str(row[0]).strip()
     except Exception as e:
         logger.error(f"Error obteniendo lenguaje IA para {user_id}: {e}")
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
     return "Español"
 
-async def analizar_con_ia(prompt_text, user_id=None, msg_obj=None):
-    permitido, msg_limite = await asyncio.to_thread(verificar_limite_diario_ia, user_id, tipo="texto")
-    if not permitido:
-        if msg_obj:
-            try: await msg_obj.edit_text(msg_limite, parse_mode="Markdown")
-            except Exception: pass
-        return {"tipo": "LIMITE"}
+
+async def analizar_con_ia(prompt_text, user_id=None, msg_obj=None, contar_limite=True):
+    if contar_limite:
+        permitido, msg_limite = await asyncio.to_thread(verificar_limite_diario_ia, user_id, tipo="texto")
+        if not permitido:
+            if msg_obj:
+                try: await msg_obj.edit_text(msg_limite, parse_mode="Markdown")
+                except Exception: pass
+            return {"tipo": "LIMITE"}
 
     nombre_lenguaje = await asyncio.to_thread(obtener_idioma_usuario, user_id) or "es"
     traducciones = obtener_traducciones_db(nombre_lenguaje) or {}
@@ -3379,7 +3450,7 @@ async def render_confirmation_screen(msg_or_query, context):
         fibras_total = item.get('fibras', 0)
         
         alimento_str = item.get('alimento_display') or item.get('alimento', item.get('nombre', ''))
-        alimento_limpio = alimento_str.replace('§', '').replace('<', '&lt;').replace('>', '&gt;').replace('&', '&amp;').strip()
+        alimento_limpio = html.escape(alimento_str.replace('§', '').strip())
 
         if momento == 'Actividad':
             txt += f"<b>{idx}. {alimento_limpio}</b>: <code>{cal_total:.1f} kcal</code>\n"
@@ -3694,7 +3765,7 @@ async def _sub_manejar_fecha_personalizada_ingesta(update, context, raw_text, ch
         msg_err = await update.message.reply_text(txt_err_fec, parse_mode="Markdown")
         context.user_data['msg_solicitud_fecha_id'] = msg_err.message_id
         
-async def _sub_manejar_edicion_item(update, context, raw_text, chat_id):
+async def _sub_manejar_edicion_item(update, context, raw_text, chat_id, desde_audio=False):
     item_index = context.user_data.get('editing_item_idx')
     items = context.user_data.get('pending_items', [])
     momento_actual = context.user_data.get('pending_momento', 'Comida')
@@ -3850,7 +3921,7 @@ async def _sub_manejar_edicion_item(update, context, raw_text, chat_id):
         txt_reanalizando = traducciones.get("06_bot_reanalizando_desc_ia", "🤖 Re-analizando descripción con IA...")
         msg_analizando = await context.bot.send_message(chat_id=chat_id, text=txt_reanalizando)
         try:
-            data = await analizar_con_ia(raw_text, user_id, msg_obj=msg_analizando)
+            data = await analizar_con_ia(raw_text, user_id, msg_obj=msg_analizando, contar_limite=not desde_audio)
             tipo_res = str(data.get("tipo", "")).strip().upper()
             nuevos_items = data.get("items", [])
 
@@ -3989,7 +4060,7 @@ async def _sub_manejar_voz_actividad(update, context, transcription, msg):
     prompt_ia = f"El usuario realizó una actividad física descrita por voz. Transcripción: '{transcription}'. Calcula las calorías gastadas utilizando estrictamente su perfil biométrico: {perfil_biometrico}. Devolvé un JSON con los campos 'alimento' y 'calorias'."
     
     try:
-        resultado_ia = await analizar_con_ia(prompt_ia, user_id)
+        resultado_ia = await analizar_con_ia(prompt_ia, user_id, contar_limite=False)
     except Exception as e:
         txt_err = traducciones.get("06_bot_err_procesar_act_fisica", "❌ Error al procesar la actividad física: {e}").format(e=e)
         await msg.edit_text(txt_err)
@@ -4093,6 +4164,7 @@ async def callback_btn_cancelar_registro(update: Update, context: ContextTypes.D
     txt_canc = traducciones.get('06_bot_reg_canc', "🗑️ Registro cancelado.")
     await query.edit_message_text(txt_canc)
 
+@requiere_registro
 async def callback_btn_guardar_registro(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     await query.answer()
