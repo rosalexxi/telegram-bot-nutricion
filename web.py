@@ -526,9 +526,6 @@ HTML_CALCULADORA_RECETAS = """
         <a href="https://twitter.com/ianutribot" target="_blank" class="footer-link" title="X (Twitter)">
             <img src="{{ url_for('static', filename='x.png') }}" alt="X" class="footer-icon-img" onerror="this.outerHTML='<span style=\'font-size:24px;\'>✖️</span>'">
         </a>
-        <a href="https://tiktok.com/@ianutribot" target="_blank" class="footer-link" title="TikTok">
-            <img src="{{ url_for('static', filename='tiktok.png') }}" alt="TikTok" class="footer-icon-img" onerror="this.outerHTML='<span style=\'font-size:24px;\'>🎵</span>'">
-        </a>
         <a href="https://facebook.com/IANutriBot" target="_blank" class="footer-link" title="Facebook">
             <img src="{{ url_for('static', filename='facebook.png') }}" alt="Facebook" class="footer-icon-img" onerror="this.outerHTML='<span style=\'font-size:24px;\'>📘</span>'">
         </a>
@@ -1118,9 +1115,10 @@ HTML_TERMINOS_ALTA = """
     async function inicializarTraduccionWebApp() {
         const urlParams = new URLSearchParams(window.location.search);
         const userId = urlParams.get('user_id');
-        let lang = 'es';
+        const langParam = (urlParams.get('lang') || '').trim().toLowerCase();
+        let lang = langParam || 'es';
 
-        if (userId) {
+        if (!langParam && userId) {
             try {
                 const resUser = await fetch(`/api/usuario-idioma?user_id=${userId}`);
                 const dataUser = await resUser.json();

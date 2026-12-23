@@ -4049,7 +4049,7 @@ async def ing_recibir_ritmo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     idiomas_disp = await obtener_idiomas_disponibles_db()
     b_list = [[InlineKeyboardButton(f"{item['bandera']} {item['nombre']}", callback_data=f"set_lang_{item['codigo']}")] for item in idiomas_disp]
     
-    txt_idioma = traducciones.get("09_ing_selecciona_idioma", "🌐 Seleccioná tu **idioma preferido**:")
+    txt_idioma = traducciones.get("09_ing_selecciona_idioma", "🌐 **Idioma preferido**\nEste ajuste aplica a todos los mensajes del bot, tus reportes en PDF y la calculadora web de recetas. *Podés cambiarlo cuando quieras desde `/perfil`.*\n\n👉 Seleccioná tu idioma:").replace('\\n', '\n')
     await query.edit_message_text(txt_idioma, reply_markup=InlineKeyboardMarkup(b_list), parse_mode="Markdown")
     return ING_IDIOMA
 
@@ -4078,7 +4078,7 @@ async def ing_recibir_cadera(update: Update, context: ContextTypes.DEFAULT_TYPE)
         [InlineKeyboardButton(btn_r3, callback_data="ritmo_intenso")]
     ])
     
-    txt_ritmo = traducciones.get("09_ing_selecciona_ritmo", "Seleccioná el **ritmo para tu plan**. Esto define el déficit/superávit de tus calorías:\n• *🟢 Tranquilo (Cambios muy graduales, súper fácil de sostener).*\n• *🟡 Moderado (Equilibrio ideal entre resultados y adherencia).*\n• *🔴 Intenso (Exigente, para resultados más rápidos).*\n\n🎯 Seleccioná tu ritmo deseado:").replace('\\n', '\n')
+    txt_ritmo = traducciones.get("09_ing_selecciona_ritmo", "🎯 **Ritmo para tu plan**\nEste ajuste define tu **Peso de Etapa** (una meta intermedia y realista) y el rango diario de calorías para alcanzarlo. *Podés cambiarlo en cualquier momento desde `/perfil` si sentís que te queda muy suave o muy exigente.*\n\n• *🟢 Tranquilo (Cambios graduales, muy fácil de sostener).*\n• *🟡 Moderado (Equilibrio ideal entre resultados y adherencia).*\n• *🔴 Intenso (Más exigente, para avanzar más rápido).*\n\n👉 Seleccioná tu ritmo deseado:").replace('\\n', '\n')
     await update.message.reply_text(txt_ritmo, reply_markup=keyboard, parse_mode="Markdown")
     return ING_RITMO
 
@@ -4100,7 +4100,7 @@ async def ing_recibir_idioma(update: Update, context: ContextTypes.DEFAULT_TYPE)
         [InlineKeyboardButton(btn_nivel3, callback_data="ocup_1.725")]
     ])
     
-    texto_ocupacion = traducciones.get("09_ing_selecciona_movimiento", "Seleccioná tu **nivel de movimiento diario** (el ejercicio deportivo se registra aparte):\n• *🪑 Ligero (Trabajo de oficina / Mayormente sentado).*\n• *🚶 Moderado (De pie muchas horas, ej: docentes, vendedores).*\n• *🏃 Intenso (Trabajo físico pesado, ej: albañilería, carga).*").replace('\\n', '\n')
+    texto_ocupacion = traducciones.get("09_ing_selecciona_movimiento", "🚶 **Nivel de movimiento diario (rutina laboral y cotidiana)**\nTu cuerpo gasta energía distinta según cómo pasás el día. Este dato nos permite calcular tu gasto calórico base **sin contar el gimnasio ni el deporte** *(eso te lo preguntamos en el próximo paso)*.\n\n• *🪑 Ligero (Trabajo de oficina o mayormente sentado).*\n• *🚶 Moderado (De pie o caminando varias horas, ej: docentes, vendedores).*\n• *🏃 Intenso (Trabajo físico pesado, ej: albañilería, carga).*\n\n👉 Seleccioná la opción que mejor describa tu día a día:").replace('\\n', '\n')
     
     await query.edit_message_text(texto_ocupacion, reply_markup=keyboard, parse_mode="Markdown")
     return ING_OCUPACION
@@ -4110,20 +4110,62 @@ async def ing_recibir_ocupacion(update: Update, context: ContextTypes.DEFAULT_TY
     await query.answer()
     lang = context.user_data.get('ing_idioma', 'es')
     traducciones = obtener_traducciones_db(lang) or {}
-    
-    try: 
-        context.user_data['ing_ocupacion'] = float(query.data.replace("ocup_", ""))
-    except ValueError: 
-        context.user_data['ing_ocupacion'] = 1.375
-        
-    txt_peso = traducciones.get("09_ing_ingresa_peso", "Ingresá tu **peso actual en kg** (ejemplo: `82.5`):")
+
+    try:
+        context.user_data['ing_ocupacion_base'] = float(query.data.replace("ocup_", ""))
+    except ValueError:
+        context.user_data['ing_ocupacion_base'] = 1.375
+
+    btn_ej0 = traducciones.get("09_ing_btn_ej_0", "🛋️ No hago ejercicio (0-1 vez/sem)")
+    btn_ej1 = traducciones.get("09_ing_btn_ej_1", "🚶 Ligero (2-3 veces/sem)")
+    btn_ej2 = traducciones.get("09_ing_btn_ej_2", "🏋️ Moderado (4-5 veces/sem)")
+    btn_ej3 = traducciones.get("09_ing_btn_ej_3", "🔥 Intenso (6-7 veces/sem)")
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton(btn_ej0, callback_data="ej_0.000")],
+        [InlineKeyboardButton(btn_ej1, callback_data="ej_0.075")],
+        [InlineKeyboardButton(btn_ej2, callback_data="ej_0.150")],
+        [InlineKeyboardButton(btn_ej3, callback_data="ej_0.225")]
+    ])
+
+    texto_ej = traducciones.get(
+        "09_ing_selecciona_ejercicio",
+        "🏋️ **Nivel de ejercicio físico semanal**\nEste dato sirve únicamente para calibrar tu gasto energético inicial (GET) durante el primer mes. A medida que registres tus comidas, actividades y peso mensual, el sistema irá ajustando tu factor real de forma automática.\n\n• *🛋️ Nulo (Sin entrenamiento regular).*\n• *🚶 Ligero (2 a 3 sesiones por semana).*\n• *🏋️ Moderado (4 a 5 sesiones por semana).*\n• *🔥 Intenso (6 a 7 sesiones por semana).*\n\n👉 Seleccioná tu frecuencia habitual de ejercicio:"
+    ).replace('\\n', '\n')
+
+    await query.edit_message_text(texto_ej, reply_markup=keyboard, parse_mode="Markdown")
+    return ING_EJERCICIO
+
+
+async def ing_recibir_ejercicio(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+    lang = context.user_data.get('ing_idioma', 'es')
+    traducciones = obtener_traducciones_db(lang) or {}
+
+    base = float(context.user_data.get('ing_ocupacion_base', 1.375))
+    try:
+        extra = float(query.data.replace("ej_", ""))
+    except ValueError:
+        extra = 0.0
+
+    context.user_data['ing_ocupacion'] = round(min(1.85, base + extra), 3)
+
+    txt_peso = traducciones.get("09_ing_ingresa_peso", "⚖️ **Peso actual (en kg)**\nEs el punto de partida para calcular tus calorías diarias, tu gasto energético y tu **Peso de Etapa**. *Tip: si podés, pesate por la mañana en ayunas; luego solo te vamos a pedir que lo actualices una vez por mes desde `/perfil`.*\n\n👉 Ingresá tu peso actual en kilogramos *(ejemplo: `82.5`)*:").replace('\\n', '\n')
     await query.edit_message_text(txt_peso, parse_mode="Markdown")
     return ING_PESO
 
 @requiere_registro
 async def cmd_ingreso_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    idioma_detectado = obtener_idioma_usuario(user_id) or 'es'
+    tg_lang_raw = (getattr(update.effective_user, 'language_code', None) or '').strip().lower()
+    tg_lang = tg_lang_raw.split('-')[0].split('_')[0][:2] if tg_lang_raw else ''
+    idiomas_disp = await obtener_idiomas_disponibles_db()
+    codigos_disp = {item['codigo'].lower() for item in idiomas_disp}
+    if tg_lang and tg_lang in codigos_disp:
+        idioma_detectado = tg_lang
+    else:
+        idioma_detectado = obtener_idioma_usuario(user_id) or 'es'
     context.user_data['ing_idioma'] = idioma_detectado
     traducciones = obtener_traducciones_db(idioma_detectado) or {}
 
@@ -4152,11 +4194,11 @@ async def cmd_ingreso_start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return ConversationHandler.END
 
     texto_advertencia = traducciones.get('09_ing_advertencia_legal', 
-        "⚖️ **TÉRMINOS Y CONDICIONES DE USO**\n\nPara continuar con la apertura de tu cuenta, por favor hacé clic en el botón de abajo (en la parte inferior de tu pantalla) para leer las condiciones y aceptar los términos:"
+        "⚖️ **TÉRMINOS Y CONDICIONES DE USO**\n\nAntes de empezar, te contamos que en **IA NutriBot** no te pedimos datos personales (ni correo, ni documento, ni contraseñas). Solo te vamos a pedir algunos datos biométricos para calcular tus metas con precisión.\n\nPara continuar con la apertura de tu cuenta, tocá el botón de abajo (en la parte inferior de tu pantalla) para leer y aceptar los términos:"
     )
     btn_terminos_text = traducciones.get('09_btn_aceptar_terminos', "✅ Leer y Aceptar Términos")
     
-    url_webapp = f"{WEB_BASE_URL}/terminos?user_id={user_id}"
+    url_webapp = f"{WEB_BASE_URL}/terminos?user_id={user_id}&lang={idioma_detectado}"
     
     # IMPORTANTE: ReplyKeyboardMarkup permite que tg.sendData() vuelva al bot automáticamente
     keyboard = ReplyKeyboardMarkup(
@@ -4194,7 +4236,7 @@ async def ing_aceptar_terminos(update: Update, context: ContextTypes.DEFAULT_TYP
         if es_aceptado:
             txt_terminos_ok = traducciones.get(
                 "09_ing_terminos_ok", 
-                "✅ **Términos aceptados correctamente.**\n\n🔑 **Apertura de Ficha - Validación de Profesional**\n\nPara comenzar el registro, por favor ingresá el **ID de Telegram del profesional**.\n*(Si no tenés un profesional asignado y querés usar el asistente de forma independiente, ingresá 123456789)*:"
+                "✅ **Términos aceptados correctamente.**\n\n🩺 **Vinculación con Profesional (Opcional)**\n\nPodés usar **IA NutriBot** de forma totalmente autónoma, o consultarle a tu médico o nutricionista si desea aprovechar los beneficios de esta herramienta para seguir tu evolución y ajustar tus metas.\n\n👉 Si ya coordinaste con tu profesional y te dio su **ID de Telegram**, ingresalo acá.\n👉 Si no, escribí **`123456789`** para operar de forma independiente *(si más adelante decidís vincular uno, podrás hacerlo desde `/perfil`)*:"
             ).replace('\\n', '\n')
             
             await update.message.reply_text(txt_terminos_ok, reply_markup=ReplyKeyboardRemove(), parse_mode="Markdown")
@@ -4224,7 +4266,7 @@ async def ing_recibir_profesional(update: Update, context: ContextTypes.DEFAULT_
         await update.message.reply_text(txt_err_prof, parse_mode="Markdown")
         return ING_PROFESIONAL
 
-    txt_solic_nombre = traducciones.get("09_ing_solicita_nombre", "✅ **Profesional verificado correctamente.**\n\n📝 **Apertura de Ficha Nutricional**\nPor favor, indicá tu **Nombre y Apellido / Apodo**:").replace('\\n', '\n')
+    txt_solic_nombre = traducciones.get("09_ing_solicita_nombre", "✅ **¡Listo! Sigamos con tu ficha.**\n\n📝 **Nombre o Apodo**\nEste dato es solo para saludarte y encabezar tus reportes en PDF. Para mantener tu privacidad, **no hace falta que pongas tu nombre real**: podés usar un apodo o simplemente tus iniciales *(mínimo 2 letras)*.\n\n👉 ¿Cómo querés que te llamemos?").replace('\\n', '\n')
     await update.message.reply_text(txt_solic_nombre, parse_mode="Markdown")
     return ING_NOMBRE
     
@@ -4233,12 +4275,19 @@ async def ing_recibir_cumple(update: Update, context: ContextTypes.DEFAULT_TYPE)
     lang = context.user_data.get('ing_idioma', 'es')
     traducciones = obtener_traducciones_db(lang) or {}
 
-    try:
-        datetime.strptime(cumple_str, "%Y-%m-%d")
-    except ValueError:
-        txt_err_fec = traducciones.get("09_ing_err_fecha_cumple", "⚠️ Formato de fecha inválido. Usá el formato `AAAA-MM-DD` (ejemplo: `1990-08-25`).")
+    cumple_limpio = re.sub(r'[/.]', '-', cumple_str)
+    fecha_dt = None
+    for fmt in ('%d-%m-%Y', '%Y-%m-%d'):
+        try:
+            fecha_dt = datetime.strptime(cumple_limpio, fmt)
+            break
+        except ValueError:
+            continue
+    if not fecha_dt:
+        txt_err_fec = traducciones.get("09_ing_err_fecha_cumple", "⚠️ Formato de fecha inválido. Usá **`DD/MM/AAAA`** *(ejemplo: `25/08/1990`)*.")
         await update.message.reply_text(txt_err_fec, parse_mode="Markdown")
         return ING_CUMPLE
+    cumple_str = fecha_dt.strftime('%Y-%m-%d')
 
     context.user_data['ing_cumple'] = cumple_str
     edad_calculada = calcular_edad_desde_cumple(cumple_str) if 'calcular_edad_desde_cumple' in globals() else 30
@@ -4277,7 +4326,7 @@ async def ing_recibir_cumple(update: Update, context: ContextTypes.DEFAULT_TYPE)
     else:
         tip_cintura = traducciones.get("09_ing_tip_cintura_masc", "📏 *Tip de medición: Pasá la cinta métrica exactamente a la altura del ombligo, asegurándote de que esté horizontal y sin hundir el estómago.*")
         
-    txt_cint_tpl = traducciones.get("09_ing_ingresa_cintura", "Ingresá el **perímetro de tu cintura en cm** (ejemplo: `85`):\n\n{tip_cintura}")
+    txt_cint_tpl = traducciones.get("09_ing_ingresa_cintura", "📏 **Perímetro de cintura (en cm)**\n¿Por qué te pedimos medidas corporales? Porque el peso solo no distingue músculo de grasa. Con la cintura, el cuello *(y la cadera en mujeres)* aplicamos el método de la Marina de EE.UU. para estimar tu **masa magra real** y calcular tus calorías con mucha más precisión.\n\n{tip_cintura}\n\n👉 Ingresá tu cintura en centímetros *(ejemplo: `85`)*:")
     await update.message.reply_text(txt_cint_tpl.format(tip_cintura=tip_cintura).replace('\\n', '\n'), parse_mode="Markdown")
     return ING_MUNECA
 
@@ -4298,7 +4347,7 @@ async def ing_recibir_muneca(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
     tip_cuello = traducciones.get("09_ing_tip_cuello", "📐 *Tip de medición: Mirá al frente con los hombros relajados (no levantes ni bajes la cabeza). Colocá la cinta justo debajo de la nuez de Adán, lo más horizontal posible.*")
     
-    txt_cue_tpl = traducciones.get("09_ing_ingresa_cuello", "Ingresá el **perímetro de tu cuello en cm** (ejemplo: `38`):\n\n{tip_cuello}")
+    txt_cue_tpl = traducciones.get("09_ing_ingresa_cuello", "📐 **Perímetro de cuello (en cm)**\nEsta medida sirve como referencia de tu contextura física y equilibra el dato de la cintura para calcular con precisión tu porcentaje de grasa corporal y tu masa magra.\n\n{tip_cuello}\n\n👉 Ingresá tu cuello en centímetros *(ejemplo: `38`)*:")
     await update.message.reply_text(txt_cue_tpl.format(tip_cuello=tip_cuello).replace('\\n', '\n'), parse_mode="Markdown")
     return ING_CUELLO
 
@@ -4320,7 +4369,7 @@ async def ing_recibir_cuello(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if context.user_data.get('ing_sexo', 'M') == 'F':
 
         tip_cadera = traducciones.get("09_ing_tip_cadera", "📏 *Tip de medición: Juntá los pies y pasá la cinta por la parte más ancha de los glúteos y caderas, manteniéndola paralela al piso.*")
-        txt_cad_tpl = traducciones.get("09_ing_ingresa_cadera", "Ingresá el **perímetro de tu cadera en cm** (ejemplo: `100`):\n\n{tip_cadera}")
+        txt_cad_tpl = traducciones.get("09_ing_ingresa_cadera", "📏 **Perímetro de cadera (en cm)**\nEn las mujeres, la distribución natural de la grasa corporal incluye la zona de caderas y glúteos. Esta medida completa la fórmula de la Marina de EE.UU. para estimar con precisión tu porcentaje de grasa y tu masa magra.\n\n{tip_cadera}\n\n👉 Ingresá tu cadera en centímetros *(ejemplo: `100`)*:")
         await update.message.reply_text(txt_cad_tpl.format(tip_cadera=tip_cadera).replace('\\n', '\n'), parse_mode="Markdown")
         return ING_CADERA
 
@@ -4333,7 +4382,7 @@ async def ing_recibir_cuello(update: Update, context: ContextTypes.DEFAULT_TYPE)
         [InlineKeyboardButton(btn_r3, callback_data="ritmo_intenso")]
     ])
     
-    txt_ritmo = traducciones.get("09_ing_selecciona_ritmo", "Seleccioná el **ritmo para tu plan**. Esto define el déficit/superávit de tus calorías:\n• *🟢 Tranquilo (Cambios muy graduales, súper fácil de sostener).*\n• *🟡 Moderado (Equilibrio ideal entre resultados y adherencia).*\n• *🔴 Intenso (Exigente, para resultados más rápidos).*\n\n🎯 Seleccioná tu ritmo deseado:").replace('\\n', '\n')
+    txt_ritmo = traducciones.get("09_ing_selecciona_ritmo", "🎯 **Ritmo para tu plan**\nEste ajuste define tu **Peso de Etapa** (una meta intermedia y realista) y el rango diario de calorías para alcanzarlo. *Podés cambiarlo en cualquier momento desde `/perfil` si sentís que te queda muy suave o muy exigente.*\n\n• *🟢 Tranquilo (Cambios graduales, muy fácil de sostener).*\n• *🟡 Moderado (Equilibrio ideal entre resultados y adherencia).*\n• *🔴 Intenso (Más exigente, para avanzar más rápido).*\n\n👉 Seleccioná tu ritmo deseado:").replace('\\n', '\n')
     await update.message.reply_text(txt_ritmo, reply_markup=keyboard, parse_mode="Markdown")
     return ING_RITMO
 
@@ -4356,7 +4405,7 @@ async def ing_recibir_nombre(update: Update, context: ContextTypes.DEFAULT_TYPE)
          InlineKeyboardButton(btn_fem, callback_data="sexo_F")]
     ])
     
-    txt_sex = traducciones.get("09_ing_selecciona_sexo", "Seleccioná tu **sexo biológico**:")
+    txt_sex = traducciones.get("09_ing_selecciona_sexo", "🧬 **Sexo biológico**\nLo necesitamos porque las fórmulas de metabolismo basal (calorías que quemás en reposo), composición corporal y requerimientos diarios de proteínas y fibras varían por fisiología.\n\n👉 Seleccioná una opción:").replace('\\n', '\n')
     await update.message.reply_text(txt_sex, reply_markup=keyboard, parse_mode="Markdown")
     return ING_SEXO
 
@@ -4369,7 +4418,7 @@ async def ing_recibir_sexo(update: Update, context: ContextTypes.DEFAULT_TYPE):
     sexo = "M" if query.data == "sexo_M" else "F"
     context.user_data['ing_sexo'] = sexo
     
-    txt_fec = traducciones.get("09_ing_ingresa_cumple", "Ahora ingresá tu **fecha de nacimiento** en formato `AAAA-MM-DD` (ejemplo: `1985-04-12`):")
+    txt_fec = traducciones.get("09_ing_ingresa_cumple", "🎂 **Fecha de nacimiento**\nTu metabolismo cambia con los años, y este dato permite ajustar el cálculo de calorías a tu edad exacta *(en jóvenes de 16 y 17 años se aplican estándares de la OMS sin pedir medidas corporales; edad mínima: 16 años)*.\n\n👉 Ingresala en formato **`DD/MM/AAAA`** *(ejemplo: `12/04/1985`)*:").replace('\\n', '\n')
     await query.edit_message_text(txt_fec, parse_mode="Markdown")
     return ING_CUMPLE
     
@@ -4388,7 +4437,7 @@ async def ing_recibir_peso(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     context.user_data['ing_peso'] = peso
     
-    txt_alt = traducciones.get("09_ing_ingresa_altura", "Ingresá tu **altura en centímetros** (ejemplo: `175` para 1,75 m):")
+    txt_alt = traducciones.get("09_ing_ingresa_altura", "📏 **Altura (en centímetros)**\n¡Último dato! Con tu altura completamos el cálculo de tu metabolismo basal, tu composición corporal y tu **Peso de Etapa** para generar tu informe inicial en PDF.\n\n👉 Ingresala en **centímetros** *(ejemplo: `175` si medís 1,75 m)*:").replace('\\n', '\n')
     await update.message.reply_text(txt_alt, parse_mode="Markdown")
     return ING_ALTURA
     
@@ -4815,6 +4864,125 @@ async def cmd_cancelar_conversacion(update: Update, context: ContextTypes.DEFAUL
         await update.callback_query.edit_message_text(txt_cancelada, parse_mode="Markdown")
     return ConversationHandler.END
     
+def _eliminar_cuenta_completa_db(user_id):
+    """Elimina todas las tablas personales y registros del usuario en Supabase."""
+    uid_str = str(user_id).split('.')[0].strip()
+    conn, cur = None, None
+    try:
+        conn = _obtener_conexion_db()
+        cur = conn.cursor()
+
+        prefijos = [f"user_{uid_str}", f"perfil_{uid_str}", f"comidas_{uid_str}", f"presion_{uid_str}"]
+        cur.execute("""
+            SELECT table_name FROM information_schema.tables
+            WHERE table_schema = 'public' AND LOWER(table_name) = ANY(%s)
+        """, (prefijos,))
+        for (tabla_real,) in cur.fetchall():
+            cur.execute(f'DROP TABLE IF EXISTS "{tabla_real}" CASCADE;')
+
+        cur.execute(
+            'DELETE FROM "Usuarios" WHERE TRIM(SPLIT_PART("User ID", \'.\', 1)) = %s OR "User ID" = %s',
+            (uid_str, f"{uid_str}.0")
+        )
+        for tabla_gen in ("Uso_IA_Diario", "Valores_Clinicos_Profesional"):
+            cur.execute("""
+                SELECT table_name FROM information_schema.tables
+                WHERE table_schema = 'public' AND LOWER(table_name) = LOWER(%s)
+            """, (tabla_gen,))
+            row_t = cur.fetchone()
+            if row_t:
+                cur.execute(f'DELETE FROM "{row_t[0]}" WHERE TRIM(SPLIT_PART("user_id", \'.\', 1)) = %s', (uid_str,))
+
+        conn.commit()
+        limpiar_cache_traducciones()
+        return True
+    except Exception as e:
+        if conn:
+            try: conn.rollback()
+            except Exception: pass
+        logger.error(f"Error eliminando cuenta completa de {uid_str}: {e}")
+        return False
+    finally:
+        if cur:
+            try: cur.close()
+            except Exception: pass
+        if conn:
+            try: conn.close()
+            except Exception: pass
+
+
+@requiere_registro
+async def cmd_abandonar_bot(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user_id = update.effective_user.id
+    lang = obtener_idioma_usuario(user_id) or 'es'
+    traducciones = obtener_traducciones_db(lang) or {}
+
+    txt_adv = traducciones.get(
+        "09_baja_advertencia",
+        "⚠️ **¿Estás seguro que querés abandonar el bot?**\n\n"
+        "Se borrarán todos tus datos (comidas, actividades, presión, recetas y perfil) y dejarás de recibir mensajes.\n"
+        "Esta acción **no se puede deshacer**."
+    ).replace('\\n', '\n')
+
+    btn_si = traducciones.get("09_baja_btn_si", "✅ Sí, abandonar y borrar datos")
+    btn_no = traducciones.get("09_baja_btn_no", "❌ No, cancelar")
+
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton(btn_si, callback_data="abandonar_si")],
+        [InlineKeyboardButton(btn_no, callback_data="abandonar_no")]
+    ])
+
+    m_env = await update.message.reply_text(txt_adv, reply_markup=keyboard, parse_mode="Markdown")
+    context.user_data['last_menu_msg_id'] = m_env.message_id
+
+
+async def callback_abandonar_bot(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    await query.answer()
+
+    user_id = query.from_user.id
+    uid_str = str(user_id).split('.')[0].strip()
+    lang = obtener_idioma_usuario(user_id) or 'es'
+    traducciones = obtener_traducciones_db(lang) or {}
+
+    context.user_data.pop('last_menu_msg_id', None)
+
+    if query.data == "abandonar_no":
+        txt_canc = traducciones.get("09_baja_cancelada", "✅ Operación cancelada. Seguís activo en el bot.")
+        await query.edit_message_text(txt_canc)
+        return
+
+    if query.data == "abandonar_si":
+        perfil = await asyncio.to_thread(obtener_datos_completos_usuario, uid_str) or {}
+        prof_id = str(perfil.get('profesional', '')).split('.')[0].strip()
+        nombre_usr = perfil.get('Nombre', f'Usuario {uid_str}')
+
+        exito = await asyncio.to_thread(_eliminar_cuenta_completa_db, uid_str)
+        context.user_data.clear()
+
+        if exito:
+            if prof_id and prof_id.isdigit() and prof_id != "123456789":
+                try:
+                    lang_p = obtener_idioma_usuario(int(prof_id)) or 'es'
+                    trad_p = obtener_traducciones_db(lang_p) or {}
+                    msg_prof = trad_p.get(
+                        "09_baja_aviso_prof",
+                        "ℹ️ El paciente **{nombre}** (ID: `{uid}`) abandonó IA NutriBot y eliminó su cuenta."
+                    ).format(nombre=nombre_usr, uid=uid_str).replace('\\n', '\n')
+                    await context.bot.send_message(chat_id=int(prof_id), text=msg_prof, parse_mode="Markdown")
+                except Exception:
+                    pass
+
+            txt_ok = traducciones.get(
+                "09_baja_exito",
+                "👋 **Tu cuenta y todos tus datos fueron eliminados.** Ya no recibirás más mensajes. Si algún día querés volver, usá `/alta`."
+            ).replace('\\n', '\n')
+            await query.edit_message_text(txt_ok, parse_mode="Markdown")
+        else:
+            txt_err = traducciones.get("09_baja_error", "❌ Ocurrió un error al procesar la baja. Intentá nuevamente.")
+            await query.edit_message_text(txt_err)
+
+
 def actualizar_ritmo_usuario(user_id, nuevo_ritmo):
     conn, cur = None, None
     try:
@@ -4982,7 +5150,7 @@ async def callback_handler_editar_perfil(update: Update, context: ContextTypes.D
     elif data == "edit_perfil_idioma":
         idiomas_disp = await obtener_idiomas_disponibles_db()
         b_list = [[InlineKeyboardButton(f"{item['bandera']} {item['nombre']}", callback_data=f"set_lang_{item['codigo']}")] for item in idiomas_disp]
-        txt_idioma = traducciones.get("09_ing_selecciona_idioma", "🌐 Seleccioná tu **idioma preferido**:").replace('\\n', '\n')
+        txt_idioma = traducciones.get("09_ing_selecciona_idioma", "🌐 **Idioma preferido**\nEste ajuste aplica a todos los mensajes del bot, tus reportes en PDF y la calculadora web de recetas. *Podés cambiarlo cuando quieras desde `/perfil`.*\n\n👉 Seleccioná tu idioma:").replace('\\n', '\n').replace('\\n', '\n')
         msg = await query.message.reply_text(txt_idioma, reply_markup=InlineKeyboardMarkup(b_list), parse_mode="Markdown")
         context.user_data['msg_solicitud_perfil_id'] = msg.message_id
 
@@ -5349,6 +5517,7 @@ conv_handler_ingreso = ConversationHandler(
         ING_CUELLO: [MessageHandler(filters.TEXT & ~filters.COMMAND, ing_recibir_cuello)],
         ING_CADERA: [MessageHandler(filters.TEXT & ~filters.COMMAND, ing_recibir_cadera)],
         ING_OCUPACION: [CallbackQueryHandler(ing_recibir_ocupacion, pattern="^ocup_")],
+        ING_EJERCICIO: [CallbackQueryHandler(ing_recibir_ejercicio, pattern="^ej_")],
         ING_CUMPLE: [MessageHandler(filters.TEXT & ~filters.COMMAND, ing_recibir_cumple)],
         ING_RITMO: [CallbackQueryHandler(ing_recibir_ritmo, pattern="^ritmo_")],
         ING_IDIOMA: [CallbackQueryHandler(ing_recibir_idioma, pattern="^set_lang_")]
@@ -5428,6 +5597,7 @@ def main():
         app_bot.add_handler(CommandHandler(["semana", "s", "w", "week"], cmd_mensaje))
         app_bot.add_handler(CommandHandler(["barra", "barcode"], cmd_barra))
         app_bot.add_handler(CommandHandler(["cancelar", "exit", "x"], cmd_cancelar_conversacion))
+        app_bot.add_handler(CommandHandler(["abandonarbot", "abandonar", "leavebot"], cmd_abandonar_bot))
         
         # =================================FACTURACIÓN Y PAGOS (TELEGRAM STARS)======================
         app_bot.add_handler(PreCheckoutQueryHandler(pre_checkout_handler))
@@ -5468,6 +5638,7 @@ def main():
         app_bot.add_handler(CallbackQueryHandler(callback_btn_guardar_registro, pattern="^confirm_save$"))        
 
         app_bot.add_handler(CallbackQueryHandler(callback_gestion_solicitud_medico, pattern="^medico_(aceptar|rechazar)_"))
+        app_bot.add_handler(CallbackQueryHandler(callback_abandonar_bot, pattern="^abandonar_(si|no)$"))
         app_bot.add_handler(CallbackQueryHandler(callback_handler_editar_perfil, pattern="^(edit_perfil_|set_ritmo_|set_ocup_|set_lang_|perfil_volver)"))
 
         # =================================MESSAGE HANDLERS===========================================
